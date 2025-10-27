@@ -28,6 +28,9 @@ export default class SubscriptionService {
       {
         $match: filter,
       },
+      {
+        $sort: { createdAt: -1 }, // Sort by createdAt DESC
+      },
       { $limit: 20 }, // Limit the result to 20 documents
       {
         $lookup: {

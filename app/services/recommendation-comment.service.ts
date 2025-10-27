@@ -30,7 +30,7 @@ export default class RecommendationCommentService {
       // Lookup to get the comment author's username
       {
         $lookup: {
-          from: 'auths',
+          from: 'authentications', // Ensure this matches your Authentications collection name
           localField: 'authId',
           foreignField: '_id',
           as: 'commentUser',
@@ -65,7 +65,7 @@ export default class RecommendationCommentService {
       },
       {
         $lookup: {
-          from: 'auths',
+          from: 'authentications', // Ensure this matches your Authentications collection name
           localField: 'replies.authId',
           foreignField: '_id',
           as: 'replyUser',

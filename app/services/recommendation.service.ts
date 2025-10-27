@@ -29,7 +29,7 @@ export default class RecommendationService {
       // Lookup to get the author's username
       {
         $lookup: {
-          from: 'auths',
+          from: 'authentications', // Ensure this matches your Authentications collection name
           localField: 'authId',
           foreignField: '_id',
           as: 'author'

@@ -12,10 +12,100 @@ export default class UserBetService {
     return db.userBet.findById(id);
   }
 
+
+  public async getMonthlyProfit(filter: IUserBetOptional, year: number, month: number): Promise<any> {
+    // const results = await this.getAggregate([
+    //   {
+    //     $match: {
+    //       ...filter,
+    //       createdAt: {
+    //         $gte: new Date(year, month - 1, 1),
+    //         $lt: new Date(year, month, 1),
+    //       },
+    //     },
+    //   },
+    //   {
+    //     $group: {
+    //       _id: null,
+    //       totalProfit: { $sum: { $cond: [{ $eq: ['$status', 'won'] }, '$profit', 0] } },
+    //       totalLoss: { $sum: { $cond: [{ $eq: ['$status', 'lost'] }, '$loss', 0] } },
+    //     },
+    //   },
+    // ]);
+    // return results[0] || { totalProfit: 0, totalLoss: 0 };
+
+    const results = await this.getAggregate([
+      {
+        $match: {
+          ...filter,
+          createdAt: {
+            $gte: new Date(year, month - 1, 1), // e.g., 2025-07-01
+            $lt: new Date(year, month, 1)       // e.g., 2025-08-01
+          }
+        }
+      },
+      {
+        $lookup: {
+          from: "arbitrages",
+          localField: "betId",
+          foreignField: "_id",
+          as: "arbitrage"
+        }
+      },
+      {
+        $unwind: {
+          path: "$arbitrage",
+          preserveNullAndEmptyArrays: true
+        }
+      },
+      // {
+      //   $match: {
+      //     "arbitrage.won": { $ne: 0 }
+      //   }
+      // },
+      {
+        $addFields: {
+          "arbitrage.history": {
+            $cond: {
+              if: { $gt: ["$historyLength", 0] },
+              then: { $arrayElemAt: ["$arbitrage.history", { $subtract: ["$historyLength", 1] }] },
+              else: { $arrayElemAt: ["$arbitrage.history", 0] }
+            }
+          }
+        }
+      },
+      {
+        $project: {
+          authId: 1,
+          betId: 1,
+          betType: 1,
+          historyLength: 1,
+          calculatorValues: 1,
+          status: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          won: "$arbitrage.won",
+          "arbitrage.tournament": 1,
+          "arbitrage.marketCode": 1,
+          "arbitrage.arbPercentage": 1,
+          "arbitrage.bookmakers": 1,
+          "arbitrage.firstScannedAt": 1,
+          "arbitrage.sport": 1,
+          "arbitrage.startAt": 1,
+          "arbitrage.history": 1
+        }
+      }
+    ]);
+    return results;
+  }
+
   public async getBetHistories(filter: IUserBetOptional, limit: number): Promise<any> {
     const results = await this.getAggregate([
       {
         $match: filter,
+      },
+      {
+        $sort: { createdAt: -1 }, // Sort by createdAt DESC
       },
       { $limit: limit }, // Limit the result to 10 documents
       {

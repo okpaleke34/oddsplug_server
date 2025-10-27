@@ -12,7 +12,6 @@ export default class UserDetailService {
     return db.userDetail.findById(id);
   }
 
-
   public async getUserDetail(filter: IUserDetailOptional): Promise<IUserDetail[]> {
     return db.userDetail.findSelection(filter);
   }
@@ -20,12 +19,11 @@ export default class UserDetailService {
   public async getUserDetailProfile(filter: IUserDetailOptional): Promise<any> {
     const result = await this.getAggregate([
       {
-        // $match: { authId: filter.authId }
         $match: filter
       },
       {
         $lookup: {
-          from: 'auths', // Ensure this matches your Auth collection name
+          from: 'authentications', // Ensure this matches your Authentications collection name
           localField: 'authId',
           foreignField: '_id',
           as: 'auth'
@@ -35,7 +33,6 @@ export default class UserDetailService {
         $unwind: '$auth' // This will convert the auth array into a single object
       }
     ]);
-
     return result[0];
   }
 

@@ -130,7 +130,11 @@ export const saveMatchedMarketsState = async (req: Request, res: Response)=>{
 const applyExclusionRule = async (rules: any[]) => {
   const arbitrageService = new ArbitrageService();
   const activeArbitrages = await arbitrageService.getActiveArbitrages({status:1});
+  // console.log(rules)
+  // console.log(activeArbitrages.length, "active arbitrages found");
   const { validArbitrages, rejectedArbitrages, rejectedArbitragesIds } = filterArbList(activeArbitrages, rules);
+  // console.log(validArbitrages.length, "valid arbitrages found");
+  // console.log(rejectedArbitrages.length, "rejected arbitrages found");
   const condition = { _id: { $in: rejectedArbitragesIds } }
   const newValueUpdate = { status: 2 }
   const updatedArbitragesCount = await arbitrageService.updateManyArbitrage(condition, newValueUpdate)

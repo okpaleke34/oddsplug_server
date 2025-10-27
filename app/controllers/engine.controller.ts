@@ -12,29 +12,43 @@ const MONGO_ENGINE_URI = process.env.MONGO_ENGINE_URI || "";
 
 // Connect to MongoDB
 export const connectToDB = async (collection, db="system") => {
-  const dbSuffix = `oddsplug_${db}?authSource=admin`;
-  const fullUri = MONGO_ENGINE_URI + dbSuffix;
-  const connection = await  mongoose.createConnection(fullUri);
-  let genericModel;
-  if (collection === "scan_history") {
-    genericModel = genericModel = connection.model(
-      "ScanHistory",
-      new mongoose.Schema({scanId:String,sport:String,status:String,eventType:String,scanType:String}, { collection: collection, strict: false })
-    );
+  try{
+    const dbSuffix = `oddsplug_${db}?authSource=admin`;
+    const fullUri = MONGO_ENGINE_URI + dbSuffix;
+    logger.error("Connecting to MongoDB with URI:", fullUri);
+    const connection = await mongoose.createConnection(fullUri, {
+      // useNewUrlParser: true,
+      // useUnifiedTopology: true,
+      serverSelectionTimeoutMS: 15000, // default, can be increased
+      socketTimeoutMS: 20000,
+    });
+    logger.error("Connected to MongoDB!");
+    // const connection = await  mongoose.createConnection(fullUri);
+    let genericModel;
+    if (collection === "scan_history") {
+      genericModel = genericModel = connection.model(
+        "ScanHistory",
+        new mongoose.Schema({scanId:String,sport:String,status:String,eventType:String,scanType:String}, { collection: collection, strict: false })
+      );
+    }
+    else if (collection === "revalidate_history") {
+      genericModel = connection.model(
+        "RevalidatorHistory",
+        new mongoose.Schema({sport:String}, { collection: collection, strict: false })
+      );
+    }
+    else if (collection === "server") {
+      genericModel = connection.model(
+        "Server",
+        new mongoose.Schema({}, { collection: collection, strict: false })
+      );
+    }
+    logger.error(`${connection}, ${genericModel}`)
+    return {connection, genericModel};
   }
-  else if (collection === "revalidate_history") {
-    genericModel = connection.model(
-      "RevalidatorHistory",
-      new mongoose.Schema({sport:String}, { collection: collection, strict: false })
-    );
+  catch (err) {
+    throw new Error(`Error in connectToDB: ${err}`);
   }
-  else if (collection === "server") {
-    genericModel = connection.model(
-      "Server",
-      new mongoose.Schema({}, { collection: collection, strict: false })
-    );
-  }
-  return {connection, genericModel};
 };
 
 

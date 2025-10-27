@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import logger from '../utils/logger';
 import webpush from "web-push";
-import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList } from "../utils/helpers";
+import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, getIdNameBySportName, sportsIcons } from "../utils/helpers";
 import ArbitrageService from '../services/arbitrage.service';
 import UtilityService from '../services/utility.service';
 import { IArbitrage } from '../infrastructure/mongodb/models/arbitrage.model';
@@ -64,18 +64,29 @@ export const sendNotification = async (req: Request, res: Response)=>{
     res.status(200).json(result)
 }
 
+const sendTelegramArbMessage = async (chatId: number, message: string) => {
+    const bot = new TelegramBot(config.telegramBotToken);
+    // const result = await bot.sendMessage(chatId, JSON.stringify(message));
+    const result = await bot.sendMessage(chatId, message, {parse_mode: 'Markdown', reply_markup: {
+        inline_keyboard: [[
+        { text: "View at Oddsplug Website 🌐", url: "https://oddsplug.com/?utm_source=telegram&utm_medium=bot&utm_campaign=arbitrage_alert" }
+        ]]
+    }});
+    return result;
+}
+
 // If post arbitrage, it will send the arbitrage to the client
 // If already there, delete the value of scanned_at from the req.body enter a value for updated_at
 export const postArbitrage = async (req: Request, res: Response)=>{
+
     try{
         
-        // console.log("BODY:",req.body,"\n\n")
+        // console.log("BODY:",req.body.data,"\n\n")
         const data = JSON.parse(req.body.data)
-        
         // console.log(data,"\n\n") 
         
         // req.body.bookmakers = JSON.parse(req.body.bookmakers)
-        /**
+        /*
          * In revisiting a match, the python code will fetch all status with 1, then it will group them by match_id
          * It will visit each match_id group(All bookmakers that are involved in the group and the matches) and list all the arbitrages in the match group 
          * Then it will start comparison with  what it fetched from online db, 
@@ -97,40 +108,47 @@ export const postArbitrage = async (req: Request, res: Response)=>{
             res.send({status:true,message:`Arbitrage in exclusion list.`})
             return
         }
-
-        /***
+        /**
          * STEPS
          * 1. Check if the arbitrage already exist in the database using the arbId
          * 2. If it exists, check the status, if the status is 2, ignore it, if the status is -1,0,1 increment the history update it and set the status to 1
          */
         const arbitrageService = new ArbitrageService();
         let postedArbitrage = {} as IArbitrage
+        // let postedArbitrage = {} as any
         let message = ""
         let emitStatus = ""
+        let expiredUpdate = false
         // Check if the arbitrage already exist in the database
-        const searchArbitrages = await arbitrageService.getActiveArbitrages({sport:data.sport,gameType:data.gameType,arbId:data.arbId});
-        if(searchArbitrages.length > 0){
-            const searchArbitrage = searchArbitrages[searchArbitrages.length - 1]
-            if(searchArbitrage.status === 2){
+        const foundArbitrages = await arbitrageService.getActiveArbitrages({sport:data.sport,gameType:data.gameType,arbId:data.arbId});
+        if(foundArbitrages.length > 0){
+            const foundArbitrage = foundArbitrages[foundArbitrages.length - 1]
+            if(foundArbitrage.status === 2){
                 // If the arbitrage is marked as 2(invalid by admin), ignore it
                 // logger.info({status:false,message:`Arbitrage marked as invalid by admin. Arbitrage: ${data}\n`})
                 res.send({status:true,message:`Arbitrage marked as invalid by admin.`})
                 return
             }
             else{
+                
+                if(foundArbitrage.status === -1){
+                    // If the arbitrage has expired and it is being updated, set the flag to true
+                    expiredUpdate = true
+                }
                 // Update the arbitrage and increment the history
-                const newHistory = {scannedAt:searchArbitrage.lastScannedAt,bookmakers:searchArbitrage.bookmakers,arbPercentage:searchArbitrage.arbPercentage,scanId:searchArbitrage.lastScanId}
-                data.scanId = searchArbitrage.scanId
-                data.firstScannedAt = searchArbitrage.firstScannedAt
-                if(searchArbitrage.history){
-                    data.history = [...searchArbitrage.history,newHistory]
+                const newHistory = {scannedAt:foundArbitrage.lastScannedAt,bookmakers:foundArbitrage.bookmakers,arbPercentage:foundArbitrage.arbPercentage,scanId:foundArbitrage.lastScanId}
+                data.scanId = foundArbitrage.scanId
+                data.verified = foundArbitrage?.verified ? foundArbitrage.verified : 0 // retain the verified status
+                data.firstScannedAt = foundArbitrage.firstScannedAt
+                if(foundArbitrage.history){
+                    data.history = [...foundArbitrage.history,newHistory]
                 }
                 else{
                     data.history = [newHistory]
                 }
                 data.status = 1
-                // console.log({searchArbitrage,data}, searchArbitrage._id?.toString())
-                const updated = await arbitrageService.updateArbitrage({"_id":searchArbitrage._id},data)
+                // console.log({foundArbitrage,data}, foundArbitrage._id?.toString())
+                const updated = await arbitrageService.updateArbitrage({"_id":foundArbitrage._id},data)
                 if(updated){
                     // If the arbitrage is updated successfully, set the message and emit status
                     postedArbitrage = updated
@@ -151,10 +169,11 @@ export const postArbitrage = async (req: Request, res: Response)=>{
         }
         // Fetch the market definitions
         const utilityService = new UtilityService();
-        const marketDefinitions = await utilityService.getUtilityByName(`market_definition_${data.sport}`.toLowerCase());
+        const marketDefinitions = await utilityService.getUtilityByName(`market_definition_${getIdNameBySportName(data.sport)}`.toLowerCase());
         if (marketDefinitions) {
             // Format the arbitrage for the web view and send it to the client
             const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage],marketDefinitions.data)[0]
+            
             const io = res.locals.socket_io
             const emitTo = `${postReadyArbitrage.sport}-${postReadyArbitrage.gameType}`.toLowerCase()
             
@@ -162,11 +181,35 @@ export const postArbitrage = async (req: Request, res: Response)=>{
             // console.log({emitTo})
             io.emit(emitTo, {status:emitStatus,data:postReadyArbitrage});
             io.emit(emitAll, {status:emitStatus,data:postReadyArbitrage}); // Emit to all sports
-            // const title = `Oddsplug: 2.01% Arbitrage`
-            const title = `Oddsplug: ${postReadyArbitrage.arbPercentage * 10}% Arbitrage`
-            const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage.market} ${postReadyArbitrage.market}`
-            // TODO: Make sure the gameType, bookmaker and sports is the one that the user subscribed to
-            const result = await sendNotificationService(title,body, 2)
+
+const bookmakersListLowercase = postReadyArbitrage.bookmakers.map(bookmaker => 
+    bookmaker.bookmaker.toLowerCase()
+);
+
+const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
+	
+
+            // Send if the arbitrage is > 2.0% and the arbitrage is new or it is an expired arbitrage being updated and 1xbet is not one of the bookmakers
+            if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
+                // const title = `Oddsplug: 2.01% Arbitrage`
+                const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
+                const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
+                // TODO: Make sure the gameType, bookmaker and sports is the one that the user subscribed to
+                const result = await sendNotificationService(title,body, 2);
+
+                const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
+                const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
+                    // Convert bookmaker.odds object to "key value | key value" format
+                    const oddsString = Object.entries(bookmaker.odds)
+                    .map(([key, value]) => `*${key}* (${value})`).join(' | ');
+                    return `• *${bookmaker.bookmaker}*: ${oddsString}`;
+                }).join('\n')}`;
+                // \n[View at Oddsplug Website](https://oddsplug.com)
+
+                sendTelegramArbMessage(-1001901311412, telegramMessage);
+            }
+
+            //Return 
             res.send({status:true,message})
         }
         else{

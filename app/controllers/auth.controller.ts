@@ -79,7 +79,6 @@ export const register = async (req: Request, res: Response) => {
 export const login = async (req: Request, res: Response) => {
   const { email, password } = req.body;
   try {
-
     const authService = new AuthService();
     const auths = await authService.getAuthentication({ email });
     if(!auths || auths.length == 0){

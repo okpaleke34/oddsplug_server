@@ -10,13 +10,16 @@ router.get("/recommendations",user.getRecommendations);
 router.get("/recommendation/:recommendationId",user.getRecommendation);
 
 router.post("/support",useragent.express(),user.submitSupport);
+router.get("/get-tutorial-videos",user.getTutorialVideos);
 
 router.use(authenticateUserToken);
 
 router.get("/dashboard",user.dashboardInit);
 router.get("/bet-settings",user.betSettingsInit);
 router.get("/profile",user.getProfile);
+
 router.get("/bet-histories",user.betHistories);
+router.get("/get-monthly-profit/:year/:month",user.getMonthlyProfit);
 router.get("/bet-history/:historyId",user.getBetHistory);
 router.get("/subscription-histories",user.subscriptionHistories);
 router.get("/subscription-history/:historyId",user.getSubscriptionHistory);

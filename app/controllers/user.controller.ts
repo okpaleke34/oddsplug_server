@@ -188,6 +188,78 @@ export const saveBet = async (req: AuthRequest, res: Response) => {
   }
 }
 
+function calculateDailyProfits(data) {
+  const monthData = {};
+  const monthBets = {};
+  let totalProfit = 0;
+
+  data.forEach(doc => {
+    const day = new Date(doc.createdAt).getUTCDate(); // get day of month (1-31)
+    const wagers = doc.calculatorValues;
+
+    // Total wagered
+    const totalWager = wagers.reduce((sum, w) => sum + w.wager, 0);
+
+    // Winning return (based on `won` index)
+    const wonIndex = doc.won;
+    if (wonIndex == null || wonIndex < 0 || wonIndex >= wagers.length) return; // skip invalid
+
+    const winReturn = wagers[wonIndex].wager * wagers[wonIndex].odd;
+
+    // Profit calculation
+    const profit = parseFloat((winReturn - totalWager).toFixed(2));
+    totalProfit += profit;
+
+    // Add to daily totals
+    if (!monthData[day]) {
+      monthData[day] = { profit: 0, type: "profit" };
+      monthBets[day] = [];
+    }
+    monthBets[day].push(doc);
+    monthData[day].profit += profit;
+  });
+
+  // Fix type based on final profit value
+  Object.keys(monthData).forEach(day => {
+    monthData[day].type = monthData[day].profit >= 0 ? "profit" : "loss";
+  });
+
+  return {monthData,monthBets, totalProfit};
+}
+
+export const getMonthlyProfit = async (req: AuthRequest, res: Response) => {
+  try {
+    const { year, month } = req.params;
+    const authId = req.auth?._id
+    const userBetService = new UserBetService()
+    const monthlyProfit = await userBetService.getMonthlyProfit({ authId }, Number(year), Number(month))
+    const profitData = calculateDailyProfits(monthlyProfit);
+    // console.log( profitData );
+
+    res.status(200).json({"status":true,data:profitData});
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({"status":false,  message: error.message });
+  }
+}
+
+
+export const betHistories = async (req: AuthRequest, res: Response) => {
+  try {
+    const authId = req.auth?._id
+    const userBetService = new UserBetService()
+    // console.log({authId,status:1})
+    const userBets = await userBetService.getBetHistories({authId,status:1},20)
+    res.status(200).json({"status":true,data:userBets});
+
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({"status":false,  message: error.message });    
+  }
+}
+
 export const getBetHistory = async (req: AuthRequest, res: Response) => {
   try {
     const {historyId} = req.params;
@@ -225,20 +297,6 @@ export const deleteBetHistory = async (req: AuthRequest, res: Response) => {
     else{
       res.status(404).json({"status":false, message: "Bet history not found"});
     }
-  }
-  catch (error: any) {
-    logger.error(error.message);
-    res.status(500).json({"status":false,  message: error.message });    
-  }
-}
-
-export const betHistories = async (req: AuthRequest, res: Response) => {
-  try {
-    const authId = req.auth?._id
-    const userBetService = new UserBetService()
-    const userBets = await userBetService.getBetHistories({authId,status:1},20)
-    res.status(200).json({"status":true,data:userBets});
-
   }
   catch (error: any) {
     logger.error(error.message);
@@ -300,7 +358,14 @@ export const getProfile = async (req: AuthRequest, res: Response) => {
   try {
     const auth = req.auth
     const userService = new UserService()
-    let user = await userService.getUserDetailProfile({authId:auth._id})
+    // console.log({auth})
+    // console.log({authId:auth?._id?.toString()})
+    const authId = new mongoose.Types.ObjectId(auth._id as string);
+    // let user = await userService.getUserDetailProfile({authId:auth?._id?.toString()})
+    let user = await userService.getUserDetailProfile({authId})
+    if(!user){
+      return res.status(404).json({"status":false, message: "User not found"});
+    }
     user = {...user,...user.auth,...user.address}
     if(user.devices.length > 0){
       for(let i=0; i<user.devices.length; i++){
@@ -473,6 +538,24 @@ export const subscriptionHistories = async (req: AuthRequest, res: Response) => 
     const subscriptions = await subscriptionService.getSubscriptionHistories({authId})
     res.status(200).json({"status":true,data:subscriptions});
 
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({"status":false,  message: error.message });    
+  }
+}
+
+
+
+export const getTutorialVideos = async (req: AuthRequest, res: Response) => {
+  try {
+    const utilityService = new UtilityService();
+    const webSettings: any = await utilityService.getUtilityByName("web_settings");
+    if(!webSettings || !webSettings.data.youtube_videos){
+      return res.status(404).json({"status":false, message: "No tutorial videos found"});
+    }
+    const { youtube_videos } = webSettings.data;
+    res.status(200).json({"status":true,data:youtube_videos});
   }
   catch (error: any) {
     logger.error(error.message);

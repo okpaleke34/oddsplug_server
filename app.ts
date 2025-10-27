@@ -7,12 +7,14 @@ import requestIp from 'request-ip';
 import busboyBodyParser  from 'busboy-body-parser';
 // import cron from 'node-cron';
 import moment from 'moment';
-import db from './app/infrastructure/';
+import db from './app/infrastructure/index';
 import userRoutes from './app/routes/user.route';
 import adminRoutes from './app/routes/admin.route';
 import betRoutes from './app/routes/bet.route';
 import authRoutes from './app/routes/auth.route';
 import botRoutes from './app/routes/bot.route';
+import logRoutes from './app/routes/log.route';
+
 import { Server as SocketIOServer} from 'socket.io';
 import http from 'http';
 import 'dotenv/config';
@@ -93,6 +95,7 @@ app.use('/v1/admin/', adminRoutes);
 app.use('/v1/bet/', betRoutes);
 app.use('/v1/auth/', authRoutes);
 app.use('/v1/bot/', botRoutes);
+app.use('/v1/logs/', logRoutes);
 
 // Serve static files from the /app/data directory
 // This allows the client to access the files in the /app/data directory eg http://localhost:4001/data/countries.json

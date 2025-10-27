@@ -621,11 +621,11 @@ export const scannedBookmakers = {
   },
   "22bet":{
     "icon":"https://oddsplug.com/bucket/bookmakers/_22bet.png",
-    "link":"https://22bet.ng/line/football"
+    "link":"https://22bet.ng/"
   },
   "1xbet":{
     "icon":"https://oddsplug.com/bucket/bookmakers/_1xbet.jpg",
-    "link":"https://ng.1x001.com/"
+    "link":"https://1xbet.ng/"
   },
   "paripesa":{
     "icon":"https://oddsplug.com/bucket/bookmakers/paripesa.png",
@@ -707,7 +707,7 @@ export const ourBookmakers = [
   },
   {
     folder:"msport",
-    name:"Msport",
+    name:"MSport",
     icon:"https://oddsplug.com/bucket/bookmakers/msport.png",
     link:"https://www.msport.com/ng/",
     status:1
@@ -735,9 +735,9 @@ export const ourBookmakers = [
   },
   {
     folder:"_1xbet",
-    name:"1xbet",
+    name:"1XBet",
     icon:"https://oddsplug.com/bucket/bookmakers/_1xbet.jpg",
-    link:"https://ng.1x001.com/",
+    link:"https://1xbet.ng/",
     status:1
   },
   // {
@@ -751,13 +751,13 @@ export const ourBookmakers = [
 
 export const cloneBookmakers = [
   {
-    "parent":"_1xbet",
+    "parent":"1XBet",
     "clones":[
       {
         folder:"_22bet",
         name:"22bet",
         icon:"https://oddsplug.com/bucket/bookmakers/_22bet.png",
-        link:"https://22bet.ng/line/football",
+        link:"https://22bet.ng/",
         status:1
       },
       {
@@ -776,9 +776,9 @@ export const cloneBookmakers = [
       },
       {
         folder:"_1xbet",
-        name:"1xbet",
+        name:"1XBet",
         icon:"https://oddsplug.com/bucket/bookmakers/_1xbet.jpg",
-        link:"https://ng.1x001.com/",
+        link:"https://1xbet.ng/",
         status:1
       }
     ]
@@ -882,6 +882,30 @@ export const ourSports = [
     status:1
   }
 ]
+
+export const sportsIcons = {
+  "American Football": "🏈",
+  "Baseball": "⚾",
+  "Basketball": "🏀",
+  "Boxing": "🥊",
+  "Cricket": "🏏",
+  "Darts": "🎯",
+  "Esports": "🎮",
+  "Football": "⚽",
+  "Futsal": "⚽",
+  "Handball": "🤾",
+  "Ice Hockey": "🏒",
+  "MMA": "🥋",
+  "Rugby": "🏉",
+  "Table Tennis": "🏓",
+  "Tennis": "🎾",
+  "Volleyball": "🏐"
+}
+
+export const getIdNameBySportName = (sportName:string) => {
+  const match = ourSports.find(sport => sport.name === sportName);
+  return match ? match.idName : null;
+};
 // export const marketKeys = marketKeys
 // export const scannedBookmakers = scannedBookmakers
 
@@ -973,3 +997,78 @@ export const filterArbList = (arbList: any[], exclusionRules: any) => {
 //     }
 // }
 
+
+export const findClonedBookmaker = (bookmakerParent: string, bookmakerFolder: string, clonedBookmakers: any[]) => {
+  const clones = clonedBookmakers.find((_clone: any) => _clone.parent === bookmakerParent);
+  if (clones) {
+    const clone = clones.clones.find((clone:any) => clone.folder === bookmakerFolder);
+    if (clone) {
+      return clone
+    }
+  }
+  return null;
+}
+
+export const anonymizeData = (data: any) => {
+  return data.map(item => {
+    // Replace top-level keys
+    item.tournament = 'xxxxx > xxxxx';
+    item.startAt = 'xxxx';
+
+    // Replace values inside bookmakers array
+    if (Array.isArray(item.bookmakers)) {
+      item.bookmakers = item.bookmakers.map(bookmaker => ({
+        ...bookmaker,
+        odd: 'xx',
+        link: '#',
+        teams: 'xxxxxx vs xxxxxx',
+      }));
+    }
+
+    return item;
+  });
+}
+
+// Function to filter arbitrages based on user settings: sports, bookmakers and replacing cloned bookmakers links and icons
+export const filterArbitragesByUserSettings = (data: any, filter: any) => {
+  return data.filter(item => {
+    // Check if the sport is allowed
+    if (!filter.sports.includes(item.sport)) {
+      return false;
+    }
+
+    // Check if all bookmakers are in the allowed list
+    if (!Array.isArray(item.bookmakers)) return false;
+
+    const allBookmakersValid = item.bookmakers.every(bm =>
+      filter.bookmakers.includes(bm.bookmaker)
+    );
+
+    if(filter.clonedBookmakers && filter.clonedBookmakers.length > 0){
+      const filterByClone = [];
+      for(const userClonedBookmaker of filter.clonedBookmakers){
+
+        // Check each each bookmaker in the item.bookmakers and if the bookmaker is 1XBet, we will check if the user has a clone of 1XBet
+        // If the user has 1XBet in their settings, we need to check which of the 1Xbet clone, icon and the url
+        if(userClonedBookmaker.parent == "1XBet" && filter.bookmakers.includes("1XBet")){
+          for(const itemBookmaker of item.bookmakers) {
+            // TODO: remove the 22Bet in future because we are not using it anymore
+            // It search to know if any bookmaker is 1XBet and check for the clone to replace it with the user preferred clone
+            if (itemBookmaker.bookmaker === "22Bet" || itemBookmaker.bookmaker === "1XBet") {
+              const cloned = findClonedBookmaker(userClonedBookmaker.parent,userClonedBookmaker.bookmaker,cloneBookmakers);
+              // If a clone is found, we will replace the link and icon of the bookmaker
+              if (cloned) {
+                itemBookmaker.link = itemBookmaker.link.replace(/^https?:\/\/[^/]+/, cloned.link);
+                itemBookmaker.icon = cloned.icon;
+              }
+            }
+          }
+          
+        }
+        // Check for other cloned bookmakers
+      }
+    }
+
+    return allBookmakersValid;
+  });
+}

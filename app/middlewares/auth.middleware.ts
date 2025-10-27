@@ -69,4 +69,22 @@ export const authenticateUserToken = async (req, res, next) => {
             res.json({status:false, message: error.message });
         }
     });
-  };
+};
+
+export async function verifyAccessToken(token: string): Promise<any> {
+  return new Promise((resolve) => {
+    jwt.verify(token, config.accessToken, async (err, user) => {
+      if (err) {
+        // Optionally, you can handle different error types if needed
+        let error = {status:false,message:`Token invalid: ${err.message}`}
+        if (err.name === "TokenExpiredError") {
+          console.warn("Token expired");
+          error = {status:false,message:"Token Expired, Log in again"}          
+        }
+        resolve(error);
+      }else {
+        resolve(user);
+      }
+    });
+  });
+}

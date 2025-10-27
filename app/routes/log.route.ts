@@ -1,0 +1,80 @@
+import { Router, Request, Response } from 'express';
+import logger from '../utils/logger';
+
+
+const router = Router();
+
+
+// --- Loki Config ---
+const LOKI_URL = process.env.LOKI_URL || "http://185.207.251.227:3100/loki/api/v1/push";
+const APP_NAME = "oddsplug-web"; // change to your app name
+
+// --- Log Interface ---
+interface BrowserLog {
+    level: string;
+    message: string;
+    meta?: Record<string, any>;
+    url?: string;
+    sessionId?: string;
+    userId?: string | null;
+    userAgent?: string;
+    timestamp?: string;
+}
+// --- Route ---
+router.post("/", async (req: Request, res: Response): Promise<Response> => {
+    const logs: BrowserLog[] = req.body;
+    if (!Array.isArray(logs) || logs.length === 0) {
+        return res.status(400).json({ status: false, message: "No logs received" });
+    }
+
+    // Get the environment, defaulting to 'development' if not set
+    const currentEnv = process.env.NODE_ENV || 'development';
+    if (currentEnv === 'development') {
+        // In development, just log to console
+        logs.forEach(log => {
+            logger.log(log.level, "WEB_LOG: "+log.message, { meta: log.meta, url: log.url, sessionId: log.sessionId, userId: log.userId, userAgent: log.userAgent, timestamp: log.timestamp });
+        });
+        return res.json({ status: true });
+    }
+
+    // Prepare Loki payload
+    const streams = [
+        {
+            stream: { app: APP_NAME, source: "browser" },
+            values: logs.map((log) => [
+                `${Date.now()}000000`, // timestamp in nanoseconds
+                JSON.stringify({
+                    level: log.level,
+                    message: log.message,
+                    meta: log.meta,
+                    url: log.url,
+                    sessionId: log.sessionId,
+                    userId: log.userId || null,
+                    userAgent: log.userAgent,
+                    timestamp: log.timestamp || new Date().toISOString(),
+                }),
+            ]),
+        },
+    ];
+
+    try {
+        const response = await fetch(LOKI_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ streams }),
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            logger.error("Loki error:", errorText);
+            return res.status(500).json({ status: false, message: "Failed to push logs" });
+        }
+
+        return res.json({ status: true });
+    } catch (err: any) {
+        logger.error("Fetch error:", err.message);
+        return res.status(500).json({ status: false, message: "Failed to send logs" });
+    }
+});
+
+export default router;

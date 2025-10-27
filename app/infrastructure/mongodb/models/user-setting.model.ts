@@ -4,8 +4,8 @@ export type IUserSettingOptional = Partial<IUserSetting>;
 
 type IClonedBookmaker = {
     parent: string; // this wil be the idName of the parent eg _1xbet
-    bookmaker: string; // this wil be the idName of the preferred clone eg 22bet
-    customURL: string; //like 22bet.uk
+    bookmaker: string; // this wil be the idName of the preferred clone eg 1XBet
+    customURL: string; //like 1xbet.ng
 }
 export interface IUserSetting extends Document {
     authId: mongoose.Types.ObjectId;

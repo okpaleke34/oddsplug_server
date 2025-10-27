@@ -9,7 +9,7 @@ type ICalculatorValues = {
 
 export interface IUserBet extends Document {
     authId: mongoose.Types.ObjectId;
-    betId: mongoose.Types.ObjectId;
+    betId: mongoose.Types.ObjectId; // The id of the bet in the respective collection eg arbitrages, valuebet, middlebet
     betType: string; //"arbitrage" | "valuebet" | "middlebet";
     historyLength: number; //so these are number of history of the bet, if the history number is no the same when looking of it, it means that the bet has been updated and should be found in the history[historyLength]
     calculatorValues: ICalculatorValues[];

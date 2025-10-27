@@ -37,6 +37,7 @@ export interface IArbitrage extends Document {
   won?: number;
   result?: string;
   history?: IHistory[];
+  verified: number;
   status: number;
 }
 
@@ -59,6 +60,7 @@ const arbitrageSchema: Schema = new Schema({
   won: { type: Number, comment: '0:money back; 1:first market won;2:second market won;3:third market won' },
   result: { type: String, comment: 'match result: 1-0' },
   history: { type: [Object], comment: '[{updatedAt, bookmakers,scanId}]', default: [] },
+  verified: { type: Number, required: true, default: 0, comment: '0:not verified;1:valid;2:error' },
   status: { type: Number, required: true, default: 1, comment: '-1:expired(No longer in found in the website/odd changed);0:hidden(hidden by bot because 5mins>lastScannedAt);1:visible;2:hidden by admin(Do not update again)' }
 },
 { timestamps: {
@@ -67,4 +69,4 @@ const arbitrageSchema: Schema = new Schema({
 }
 );
 
-export default mongoose.model<IArbitrage>('Arbitrage', arbitrageSchema);
+export default mongoose.model<IArbitrage>('arbitrage', arbitrageSchema);

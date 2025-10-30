@@ -6,7 +6,7 @@ const router = Router();
 
 
 // --- Loki Config ---
-const LOKI_URL = process.env.LOKI_URL || "http://185.207.251.227:3100/loki/api/v1/push";
+const LOKI_URL = process.env.LOKI_URL || "http://185.207.251.227/loki/api/v1/push";
 const APP_NAME = "oddsplug-web"; // change to your app name
 
 // --- Log Interface ---
@@ -29,6 +29,7 @@ router.post("/", async (req: Request, res: Response): Promise<Response> => {
 
     // Get the environment, defaulting to 'development' if not set
     const currentEnv = process.env.NODE_ENV || 'development';
+    // logger.error({ LOKI_URL, currentEnv, logs });
     if (currentEnv === 'development') {
         // In development, just log to console
         logs.forEach(log => {
@@ -72,9 +73,27 @@ router.post("/", async (req: Request, res: Response): Promise<Response> => {
 
         return res.json({ status: true });
     } catch (err: any) {
-        logger.error("Fetch error:", err.message);
-        return res.status(500).json({ status: false, message: "Failed to send logs" });
+        logger.error("Fetch error:", err);
+        return res.status(500).json({ status: false, message: "Failed to send logs", error: err.message });
     }
 });
 
+
+router.get("/check", async (req: Request, res: Response): Promise<Response> => {
+    const url = "http://185.207.251.227/truck-tracker/api/cities/687f8d56a2cfacc48e9777ea";
+    // visit this web
+    try {
+        const response = await fetch(url);
+        if (!response.ok) {
+            logger.error("Health check failed:", {url, status: response.status});
+            return res.status(500).json({ status: false, message: "Health check failed" });
+        }
+        const data = await response.json();
+        logger.info("Health check success:", {url, data});
+        return res.json({ status: true, message: "Health check success", data });
+    } catch (err: any) {
+        logger.error("Health check error:", {url, error: err.message});
+        return res.status(500).json({ status: false, message: "Health check error", error: err.message });
+    }
+});
 export default router;

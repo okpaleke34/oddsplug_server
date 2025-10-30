@@ -101,6 +101,11 @@ app.use('/v1/logs/', logRoutes);
 // This allows the client to access the files in the /app/data directory eg http://localhost:4001/data/countries.json
 app.use('/data', express.static(path.join(__dirname, 'app/data')));
 
+// Basic route for monitoring the server status, uptime, and health
+app.get('/', (req, res) => {
+    res.send('Welcome to Oddsplug API Server');
+});
+
 // 404 Error Handler
 app.use((req, res, next) => {
     res.status(404).json({status:"error", message:"Not found"});

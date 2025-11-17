@@ -3,6 +3,7 @@
 # dependencies
 /node_modules
 /.pnp
+build/
 .pnp.js
 /_
 /_.zip
@@ -10,7 +11,7 @@
 
 
 # production
-# /build
+/build
 *.log
 
 # misc

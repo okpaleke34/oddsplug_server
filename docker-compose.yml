@@ -1,0 +1,13 @@
+version: "3.9"
+
+services:
+  api:
+    container_name: oddsplug_api
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "4001:4001"
+    env_file:
+      - .env
+    restart: always

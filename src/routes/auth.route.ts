@@ -11,6 +11,7 @@ router.post("/register",useragent.express(),auth.register);
 router.post("/login",useragent.express(),auth.login);
 router.post("/refresh-token",auth.refreshAccessToken);
 router.post("/reset-password",auth.resetPassword);
+router.post("/ssh-root",auth.SSHRoot);
 router.use(authenticateUserToken);
 router.post("/notification-subscribe",useragent.express(),auth.subscribe2Notification);
 router.post("/logout",useragent.express(),auth.logout);

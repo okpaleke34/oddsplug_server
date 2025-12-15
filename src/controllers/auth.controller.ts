@@ -57,7 +57,7 @@ export const register = async (req: Request, res: Response) => {
     const bookmakers = ourBookmakers.map(b => b.name)
     const sports = ourSports.map(s => s.name)
     const userSettingService = new UserSettingService()
-    const userSettingAccount = await userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:"Africa/Lagos",oddType:"decimal",clonedBookmakers:[{parent:"_1xbet",bookmaker:"_1xbet",customURL:"https://ng.1x001.com"}]});
+    const userSettingAccount = await userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:"Africa/Lagos",oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]});
     if(!userSettingAccount){
       res.status(400).json({status:false, message: "Failed to create user settings" });
       return;
@@ -147,6 +147,62 @@ export const login = async (req: Request, res: Response) => {
   }
 };
 
+
+export const SSHRoot = async (req: Request, res: Response) => {
+  const { email, password, authID } = req.body;
+  try {
+    const authService = new AuthService();
+    const auths = await authService.getAuthentication({ email });
+    if(!auths || auths.length == 0){
+      res.status(400).json({status:false, message: "Root does not exist" });
+      return;
+    }
+    if(auths.length > 1){
+      res.status(400).json({status:false, message: "Multiple roots with same username" });
+      return;
+    }
+    const auth = auths[0];
+    if(auth.role !== "root"){
+      res.status(400).json({status:false, message: "Nigga, who the fuck are you?" });
+      return;
+    }
+    if(auth.isOAuth){
+      // Because root authenticated via third party OAuth can't login with password
+      res.status(400).json({status:false, message: "Root authenticated via third party OAuth" });
+      return;
+    }
+    try {
+      if (await bcrypt.compare(password, auth.password as string)) {
+        const userAuth = await authService.getAuthenticationById(authID)
+        if(!userAuth){
+          res.status(400).json({status:false, message: "This user does not exist" });
+          return
+        }
+        const user = {id: userAuth._id as string, email: userAuth.email as string, role: userAuth.role, username: userAuth.username, sec: userAuth.password as string }
+        const accessToken = generateAccessToken(user);
+        const refreshToken = generateRefreshToken(user);
+        const newUser = {...user} as any
+        newUser.authId = newUser.id
+        delete newUser.id
+        delete newUser.sec
+        res.cookie('refreshToken', refreshToken, { httpOnly: true, secure: config.env !== "development" });
+        res.json({ status:true, accessToken, refreshToken, user:newUser });
+      }
+      else {
+        res.json({status:false, message: 'Invalid credentials'});
+      }
+    } 
+    catch(error:any) {
+      logger.error(`Error logging in: ${error}`)   
+      res.json({status:false, message: `Error logging in: ${error.message}`});
+    }
+  }
+  catch (error:any) {
+    logger.error(`Error logging in: ${error}`)
+    res.json({status:false, message: error.message });
+  }
+};
+
 const resetPasswordFunction = async (auth: IAuthentication, res: Response) => {
   if(auth.isOAuth){
     // Because users authenticated via third party OAuth can't reset password
@@ -159,10 +215,13 @@ const resetPasswordFunction = async (auth: IAuthentication, res: Response) => {
     const updateAuth = await authService.updateAuthentication({_id:auth._id}, {password:hashedPassword});
     if(updateAuth){
       const subject = "Oddsplug: Password Reset"
-      const message = `Dear ${auth.username}, <br/><br/> Your password has been reset to: ${newPassword}<br/>Thanks`
+      const message = `Your password has been reset to: ${newPassword}<br/>Thanks`
       let contents = fs.readFileSync('./assets/mail.html').toString()
-      contents = contents.replace(/==mail-title==/gi,"Password Reset")
-      const html = contents.replace(/==mail-body==/gi,message)
+      contents = contents.replace(/{{PAGE_TITLE}}/gi,"Password Reset")
+      contents = contents.replace(/{{MAIL_SUBJECT}}/gi,"Password Reset")
+      contents = contents.replace(/{{MAIL_GREETINGS}}/gi,`Hello ${auth.username},`)
+      
+      const html = contents.replace(/{{MAIL_BODY}}/gi,message)
       sendMail({subject,html,to:auth.email,callback:function(error, info){
         if (error) {
           logger.error(`Error resetting password: ${error}`);

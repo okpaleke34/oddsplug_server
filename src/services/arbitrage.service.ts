@@ -24,6 +24,11 @@ export default class ArbitrageService{
     return db.arbitrage.findSelection(filter);
   }
 
+  public async getDetailedArbitrages(filter:any): Promise<IArbitrage[]> {
+    return db.arbitrage.findDetailed(filter);
+  }
+  
+
   public async updateArbitrage(filter:any, arbitrage: Partial<IArbitrage> | any): Promise<IArbitrage | null> {
     return db.arbitrage.update(filter, arbitrage);
   }

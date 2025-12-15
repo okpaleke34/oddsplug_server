@@ -51,6 +51,16 @@ export class ArbitrageRepository implements IArbitrageRepository {
     else
       return Arbitrage.find().exec();
   }
+
+  public async findDetailed(filter:IArbitrageOptional): Promise<IArbitrage[]> {
+    if(filter){
+      const filterQuery: FilterQuery<IArbitrage> = filter as FilterQuery<IArbitrage>;
+      const results = await Arbitrage.find(filterQuery).sort({ startAt: 1 }).exec();//the  ones that will start early first
+      return results
+    }
+    else
+      return Arbitrage.find().exec();
+  }
   
   public async findByAggregate(aggregate: any): Promise<any> {
     return Arbitrage.aggregate(aggregate).exec();

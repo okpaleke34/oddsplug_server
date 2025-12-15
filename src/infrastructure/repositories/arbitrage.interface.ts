@@ -6,6 +6,7 @@ export interface IArbitrageRepository {
     findAll(): Promise<IArbitrage[]>;
     findByAggregate(aggregate: any): Promise<any>;
     findSelection(filter:IArbitrage): Promise<IArbitrage[]>;
+    findDetailed(filter:IArbitrage): Promise<IArbitrage[]>;
     update(filter:IArbitrage, arbitrage: Partial<IArbitrage>): Promise<IArbitrage | null>;
     updateMany(filter:IArbitrage, arbitrage: Partial<IArbitrage> | any): Promise<number | null>;
     delete(id: string): Promise<IArbitrage | null>

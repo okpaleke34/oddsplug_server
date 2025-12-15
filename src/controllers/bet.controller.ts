@@ -43,8 +43,7 @@ import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.mode
 
 export const fetchArbitrages = async (req: Request, res: Response) => {
   try {
-
-    const authHeader = req.headers['x-authorization'] as string;
+    const authHeader = req.headers.authorization;
     const token = authHeader && authHeader.split(' ')[1];
     // console.log({  token });
     // console.log(req.headers)

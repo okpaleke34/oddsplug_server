@@ -8,7 +8,7 @@ import mongoose from 'mongoose';
 import RecommendationCommentService from '../services/recommendation-comment.service';
 import UserBetService from '../services/user-bet.service';
 import AuthService from '../services/authentication.service';
-import bcrypt from 'bcryptjs';
+// import bcrypt from 'bcryptjs';
 import UserService from '../services/user-detail.service';
 import UtilityService from '../services/utility.service';
 import SubscriptionService from '../services/subscription.service';

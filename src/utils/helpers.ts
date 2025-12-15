@@ -4,7 +4,6 @@ import jwt from "jsonwebtoken";
 import momentTZ from "moment-timezone";
 import moment  from "moment";
 import nodemailer  from "nodemailer";
-import { IPrivilege } from "../interfaces/IPrivilege";
 import { Readable } from 'stream';
 import csv from 'csv-parser';
 import Identity from "./Identity";
@@ -133,32 +132,6 @@ export const randomInt = (min, max) =>  {
     return min + Math.floor((max - min) * Math.random());
 }
 
-export const sortPrivileges = (privileges:IPrivilege[],token:string,isMain:boolean) => {
-    const mainPrivileges:IPrivilege[] = []
-    const subPrivileges:IPrivilege[] = []
-    privileges.forEach(privilege => {
-        if(privilege.type === "role" || privilege.type === "class"){
-            mainPrivileges.push(privilege)
-        }
-        else{
-            subPrivileges.push(privilege)
-        }
-    });
-    // Put all the subPrivileges under the mainPrivileges. So the privileges array will be an array of all privileges with the mainPrivileges as the first element
-    const finalPrivileges = mainPrivileges.map(mainPrivilege => {
-        return {
-            token:token,
-            name:mainPrivilege.type == "class"? `${mainPrivilege.role}: ${mainPrivilege.id}`:mainPrivilege.role,
-            isMain:isMain,
-            isActive:false,
-            privileges:[mainPrivilege,...subPrivileges]
-        }
-    })
-    // Pick a random privilege and make it active
-    const activePrivilege = Math.floor(Math.random() * (finalPrivileges.length))
-    finalPrivileges[activePrivilege].isActive = true
-    return finalPrivileges
-}
 
 export const createUserAgent = (req:any):any => {
     const ip = req.headers['x-forwarded-for'] || req.connection.remoteAddress || req.ip;

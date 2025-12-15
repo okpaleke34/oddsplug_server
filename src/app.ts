@@ -38,30 +38,35 @@ app.use(requestIp.mw());
 //     origin: ['http://localhost:3400','http://localhost:3000','https://oddsplug.com','https://admin.oddsplug.com'] // or an array of allowed origins
 // }));
 
-
-const allowedOrigins = [
-  'https://oddsplug.com',
-  'https://admin.oddsplug.com',
-  'http://localhost:3000',   // for local dev
-  'http://localhost:3400'    // for local dev
-];
+const oddsplugDomain = /\.?oddsplug\.com$/;  // matches oddsplug.com and all subdomains
 
 app.use(cors({
-  origin: function(_origin, callback){
-    // allow requests with no origin like mobile apps or curl
-    if(!_origin) return callback(null, true);
-    if(allowedOrigins.indexOf(_origin) === -1){
-      const msg = 'The CORS policy for this site does not allow access from the specified Origin.';
-      return callback(new Error(msg), false);
+  origin: function (_origin, callback) {
+    // allow requests with no origin (mobile apps, server-to-server, curl)
+    if (!_origin) return callback(null, true);
+
+    let hostname;
+    try {
+      hostname = new URL(_origin).hostname;
+    } catch (err) {
+      return callback(new Error('Invalid Origin'), false);
     }
-    return callback(null, true);
+
+    // allow oddsplug.com + any subdomain, and localhost (any port)
+    if (oddsplugDomain.test(hostname) || hostname === 'localhost') {
+      return callback(null, true);
+    }
+
+    // otherwise block
+    const msg = 'The CORS policy for this site does not allow access from the specified Origin.';
+    return callback(new Error(msg), false);
   },
   credentials: true,
-  methods: ['GET','POST','PUT','DELETE','OPTIONS'],
-  allowedHeaders: ['Content-Type','Authorization']
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-// Handle preflight OPTIONS requests
+// Preflight handler
 app.options('*', cors());
 
 // Use busboy-body-parser to handle multipart/form-data requests
@@ -115,7 +120,7 @@ function updateArbitrageStatus(){
 //     // console.log('running a task every 5 minutes');
 //     updateArbitrageStatus()
 // })
-  
+
 
 app.use('/v1/users/', userRoutes);
 app.use('/v1/admin/', adminRoutes);
@@ -138,7 +143,7 @@ app.use('/assets', express.static(path.join(__dirname, '../assets')));
 
 // Basic route for monitoring the server status, uptime, and health
 app.get('/', (req, res) => {
-    res.send('Welcome to Oddsplug API Server');
+    res.send('Welcome to Oddsplug API Server 🏆📊⚽');
 });
 
 // 404 Error Handler

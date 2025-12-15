@@ -1,0 +1,10 @@
+node_modules
+.git
+*.log
+log/
+# tmp/
+dist/
+build/
+/_deploy*
+/.env
+.env.local  # But not .env if you need it baked in

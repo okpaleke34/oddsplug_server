@@ -71,6 +71,41 @@ export const authenticateUserToken = async (req, res, next) => {
     });
 };
 
+
+
+export const authenticateAdminToken = async (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader && authHeader.split(' ')[1];
+    if (token == null) return res.sendStatus(401);
+    
+    jwt.verify(token, config.accessToken, async (err, user) => {
+      if (err){
+        // console.log({err})
+        if(err.name == "TokenExpiredError")
+            return res.status(403).json({status:false,message:"Token Expired, Log in again"});
+        else
+            return res.status(403).json({status:false,message:err.message});
+      }
+      const { email, id, role } = user.user
+      if(!['admin', 'super_admin', 'root', 'bot'].includes(role)){
+          res.json({status:false, message: "You are not authorized to make this request" });
+      }
+        try {
+            const authService = new AuthService();
+            const auths = await authService.getAuthentication({ _id:id });
+            if(!auths || auths.length == 0){
+                res.status(400).json({status:false, message: "User does not exist" });
+            }
+            req.auth = auths[0];
+            next();
+        }  
+        catch (error:any) {
+          logger.error(`Error logging out: ${error}`)
+          res.json({status:false, message: error.message });
+        }
+    });
+};
+
 export async function verifyAccessToken(token: string): Promise<any> {
   return new Promise((resolve) => {
     jwt.verify(token, config.accessToken, async (err, user) => {

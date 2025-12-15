@@ -12,7 +12,8 @@ export interface IAuthentication extends Document {
   isOAuth?: boolean;
   JWT?: string;
   devices?: IDevice[];
-  role: 'user' | 'admin';
+  referral:{myReferralCode:string, referralCode:string | null, affiliateUsed:string | null, referralSource:string | null} | null,
+  role: 'user' | 'affiliate' | 'bot' | 'support' | 'admin' | 'super_admin' | 'root';
 }
 
 type IDevice = {
@@ -48,7 +49,14 @@ const authenticationSchema: Schema = new Schema({
   Oauth: { type: Object, required: false, comment: "Extra data about the student from third party OAuth {name,email,image,service:'google,facebook,github'}"},
   isOAuth: { type: Boolean, required: false, default:false, comment: "if user is authenticated via third party OAuth"},
   JWT: { type: String, required: false, comment: "JWT token stored in the browser, this makes it one device login at a time."},
-  role: { type: String, required: true, enum: ['user', 'admin'] },
+  referral: { type: Object, required: false, default:null, 
+      comment:  "Referral info: {myReferralCode, affiliateUsed, referralSource}. " +
+        "myReferralCode = unique code generated for user or affiliate to refer others. " +
+        "affiliateUsed = affiliate’s ID when a user joins via an affiliate link. " +
+        "referralCode = the user referral ID when a user refers another user. " +
+        "referralSource = source of the referral (affiliate, user, ads, social, email, etc).",
+  },
+  role: { type: String, required: true, enum: ['user', 'affiliate', 'bot', 'support', 'admin', 'super_admin', 'root'] },
 },
 { timestamps: true });
 

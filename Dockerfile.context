@@ -1,0 +1,9 @@
+FROM busybox
+WORKDIR /build-context
+COPY . .
+CMD ["find", ".", "-print"]
+
+# To build and run the Docker image to inspect the build context, use the following commands:
+# Check the included files in the build context
+# $ docker build -f Dockerfile.context -t context-inspector --no-cache .
+# $ docker run --rm context-inspector

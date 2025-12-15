@@ -1,13 +1,20 @@
-version: "3.9"
-
 services:
   api:
-    container_name: oddsplug_api
+    image: oddsplug-api
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: oddsplug_api
     ports:
       - "4001:4001"
-    env_file:
-      - .env
-    restart: always
+    environment:
+      NODE_ENV: production
+      # Add any other env variables here
+      # EXAMPLE_VAR: "value"
+    volumes:
+      - ./logs:/app/logs           # Optional: persist logs locally
+      - ./assets:/app/assets       # Optional: for live editing assets
+      - ./protos:/app/protos       # Optional: for live editing protos
+      - .env:/app/.env:ro          # Optional: mount local .env as read-only
+    restart: unless-stopped
+

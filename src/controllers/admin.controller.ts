@@ -4,6 +4,7 @@ import ArbitrageService from '../services/arbitrage.service';
 import { filterArbList, translateBookmakerMarket } from '../utils/helpers';
 import logger from '../utils/logger';
 import ExclusionRuleService from '../services/exclusion-rule.service';
+import AuthService from '../services/authentication.service';
 
 
 const domain = "https://oddsplug.com"
@@ -126,6 +127,28 @@ export const saveMatchedMarketsState = async (req: Request, res: Response)=>{
     res.status(500).send({status:false,message:`Error Saving matched market state: ${err}`})
   }
 }
+
+
+export const verifyArbitrage = async (req: Request, res: Response)=>{
+  try{
+    // console.log(req.auth._id)
+    // TODO: Use req.auth._id to log which admin verified the arbitrage
+    const {arbId} = req.params
+    const arbitrageService = new ArbitrageService();
+    const verifiedArbitrage = await arbitrageService.updateArbitrage({arbId},{verified:1}); 
+    if(verifiedArbitrage){
+      res.json({status:true,message:"arbitrage verified successfully"})
+    }
+    else{
+      res.json({status:false,message:"Arbitrage verification failed"})
+    }
+  }
+  catch(err){
+    logger.error(`Error in verifyArbitrage: ${err}`)
+    res.status(500).send({status:false,message:`Error verifying arbitrage: ${err}`})
+  }
+}
+
 
 const applyExclusionRule = async (rules: any[]) => {
   const arbitrageService = new ArbitrageService();
@@ -272,6 +295,123 @@ export const deleteExclusionRule = async(req: Request, res: Response)=>{
 }
 
 
+export const UsersPageInfo = async(req: Request, res: Response)=>{
+  try{
+    const authService = new AuthService();
+    const getUserAggregate = [
+      {
+        $project: {
+          password: 0,   // exclude password
+          JWT:0
+        }
+      }
+    ]
+    const getAuthentications = await authService.getAggregate(getUserAggregate)
+    const users = getAuthentications.filter(auth => auth.role === "user");
+    const affiliates = getAuthentications.filter(auth => auth.role === "affiliate");  
+    res.json({status:true, data:{users, affiliates, activeSubscriptionCount:0}})
+  }
+  catch(err){
+    logger.error(`Error in fetching users page info: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching users page info: ${err}`})
+  }
+}
+
+export const UserPageInfo = async(req: Request, res: Response)=>{
+  try{
+    const { username } = req.params
+    const authService = new AuthService();
+    // const getUserAggregate = [
+    //   {
+    //     $match: {
+    //       username
+    //     }
+    //   },
+    //   {
+    //     $project: {
+    //       password: 0,   // exclude password from the result
+    //       JWT: 0         // exclude JWT field if it exists
+    //     }
+    //   }
+    // ]
+
+     const getUserAggregate = [
+    // Step 1: Match the user by username in the auth collection
+    {
+      $match: {
+        username: username
+      }
+    },
+
+    // Step 2: Lookup the details from userDetails collection
+    {
+      $lookup: {
+        from: "user_details",                   // name of the details collection (lowercase, pluralized by MongoDB usually)
+        localField: "_id",                  // field in current (auth) collection
+        foreignField: "authId",                   // field in userdetails collection
+        as: "details"                          // output array field
+      }
+    },
+    {
+      $lookup: {
+        from: "user_settings", 
+        localField: "_id",
+        foreignField: "authId",
+        as: "settings"
+      }
+    },
+    {
+      $lookup: {
+        from: "user_bets", 
+        localField: "_id",
+        foreignField: "authId",
+        as: "bets"
+      }
+    },
+    {
+      $lookup: {
+        from: "subscriptions", 
+        localField: "_id",
+        foreignField: "authId",
+        as: "subscriptions"
+      }
+    },
+
+    // Step 3: Unwind the details (since it's 1:1 relationship)
+    { $unwind: { path: "$details", preserveNullAndEmptyArrays: true } },
+    { $unwind: { path: "$settings", preserveNullAndEmptyArrays: true } },
+
+    // Step 4: Project only the fields you want + merge details
+    {
+      $project: {
+        password: 0,
+        JWT: 0,
+        __v: 0,
+        authId: 0,            // remove from joined collection
+        "details.__v": 0,
+        "details._id": 0,    // optional: hide details._id if not needed
+      }
+    },
+
+    // Step 5:  Final cleanup (optional)
+    {
+      $limit: 1
+    }
+  ]
+    const getAuthentications = await authService.getAggregate(getUserAggregate)
+    if(getAuthentications.length !== 1){
+      res.json({status:false, message:`${username} matched ${getAuthentications.length} users`})
+      return true
+    }
+    const auth = getAuthentications[0];
+    res.json({status:true, data:{...auth}})
+  }
+  catch(err){
+    logger.error(`Error in fetching user page info: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching user page info: ${err}`})
+  }
+}
+
 export const arbitragesPageInfo = async(req: Request, res: Response)=>{
   try{
     const arbitrageService = new ArbitrageService()
@@ -337,10 +477,29 @@ export const arbitragesPageInfo = async(req: Request, res: Response)=>{
     ]
     const arbitrageStats = await arbitrageService.getAggregate(aggregate)
     arbitrageStats.sort((a, b) => a.sport.localeCompare(b.sport)); //Sort by sport name
-    res.json({status:true,message:"Failed to delete exclusion rule", data:{arbitrageStats}})
+    res.json({status:true, data:{arbitrageStats}})
   }
   catch(err){
     logger.error(`Error in arbitragesPageInfo: ${err}`)
     res.status(500).send({status:false,message:`Error fetching data: ${err}`})
+  }
+}
+
+
+export const getArbitrage = async(req: Request, res: Response)=>{
+  try{ 
+    const {arbId} = req.params
+    const arbitrageService = new ArbitrageService();
+    const detailedArbitrages = await arbitrageService.getDetailedArbitrages({arbId})
+    if(detailedArbitrages.length == 1){
+      res.json({status:true,data:detailedArbitrages[0]})
+    }
+    else{
+      res.json({status:false,message:"Failed to fetch arbitrage"})
+    }
+  }
+  catch(err){
+    logger.error(`Error in fetching arbitrage: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching arbitrage: ${err}`})
   }
 }

@@ -15,7 +15,7 @@ export class SupportRepository implements ISupportRepository {
   }
 
   public async findAll(): Promise<ISupport[]> {
-    return Support.find().exec();
+    return Support.find().sort({ createdAt: 'descending' }).exec();
   }
 
   public async findByAggregate(aggregate: any): Promise<ISupport[]> {
@@ -25,6 +25,11 @@ export class SupportRepository implements ISupportRepository {
   public async findSelection(filter:ISupportOptional): Promise<ISupport[]> {
     const filterQuery: FilterQuery<ISupport> = filter as FilterQuery<ISupport>;
     return Support.find(filterQuery).exec();
+  }
+
+  public async countSelection(filter: ISupportOptional): Promise<number> {
+    const filterQuery: FilterQuery<ISupport> = filter as FilterQuery<ISupport>;
+    return Support.countDocuments(filterQuery);
   }
 
   public async update(filter:ISupportOptional, support: ISupportOptional): Promise<ISupport | null> {   

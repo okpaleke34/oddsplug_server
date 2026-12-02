@@ -4,11 +4,13 @@ import * as engine from '../controllers/engine.controller';
 import { authenticateAdminToken } from '../middlewares/auth.middleware';
 const router = Router();
 
- 
+// console.log("hello from admin routes")
 // router.use(adminAuthCheck)
 router.use(authenticateAdminToken)
+router.get("/activity-page-init",admin.activityPageInit);
 router.get("/matched-markets-list",admin.matchedMarketsList);
 router.get("/matched-markets-page/:bookmaker/:sport",admin.matchedMarketsPage);
+router.get("/matched-markets-hints/:bookmaker/:sport",admin.matchedMarketsHints);
 router.get("/bookmaker-translated-market/:bookmaker/:sport",admin.bookmakerTranslatedMarket);
 router.get("/matched-market/:bookmaker/:sport",admin.bookmakerMatchedMarket);
 router.post("/save-matched-markets-state",admin.saveMatchedMarketsState);
@@ -18,9 +20,25 @@ router.post("/add-exclusion-rule",admin.addExclusionRule);
 router.post("/run-exclusion-rule",admin.runExclusionRule);
 router.put("/edit-exclusion-rule",admin.editExclusionRule);
 router.delete("/delete-exclusion-rule/:ruleId",admin.deleteExclusionRule);
+router.post("/update-booking-code",admin.updateBookingCode);
 
+router.get("/support-messages",admin.getSupportMessages);
+router.get("/unread-support-messages",admin.getUnreadSupportMessagesCount);
+router.post("/update-support-message",admin.updateSupportMessage);
+
+router.get("/subscriptions",admin.getSubscriptions);
+
+router.get("/broadcast/email-statistics",admin.getEmailStatistics);
+router.get("/email-contacts",admin.getEmailContacts);
+router.post("/broadcast/send-emails",admin.queueEmailBatch); 
 
 router.get("/users-page-info",admin.UsersPageInfo);
+router.get("/administrators",admin.AdministratorsList);
+router.get("/administrators/search-users",admin.AdministratorsSearchUsers);
+router.get("/administrators/:username",admin.AdministratorDetail);
+router.post("/administrators/set-role",admin.AdministratorSetRole);
+router.get("/users-list",admin.UsersList);
+router.get("/users-countries",admin.UsersCountries);
 router.get("/user-page-info/:username",admin.UserPageInfo);
 
 router.get("/arbitrages-page-info",admin.arbitragesPageInfo);
@@ -36,5 +54,18 @@ router.get("/system/scan-history/:scanId",engine.systemScanHistory);
 router.post("/system/revalidate-histories",engine.systemRevalidateHistories);
 router.get("/system/revalidate-history/:scanId",engine.systemRevalidateHistory);
 router.get("/system/servers",engine.systemServers);
+
+// Connect Teams: engine > oddsplug_s_<sport> db
+router.get("/connect-teams/:sport/months",engine.connectTeamsMonths);
+router.get("/connect-teams/:sport/days",engine.connectTeamsDays);
+router.get("/connect-teams/:sport/day",engine.connectTeamsDay);
+router.get("/connect-teams/:sport/matches",engine.connectTeamsMatches);
+router.get("/connect-teams/:sport/search-teams",engine.connectTeamsSearch);
+router.post("/connect-teams/:sport/connect",engine.connectTeamsLink);
+router.delete("/connect-teams/:sport/teams/:teamId",engine.connectTeamsDeleteTeam);
+router.post("/connect-teams/:sport/delete-events",engine.connectTeamsDeleteEvents);
+router.get("/connect-teams/:sport/similar-names",engine.connectTeamsSimilarNames);
+router.get("/connect-teams/:sport/similar-names/events",engine.connectTeamsSimilarNameEvents);
+router.post("/connect-teams/:sport/connect-names",engine.connectTeamsLinkNames);
 
 export default router;

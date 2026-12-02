@@ -1,0 +1,145 @@
+import db from '../infrastructure/index';
+import { IBroadcast,IBroadcastOptional } from '../infrastructure/mongodb/models/broadcast.model';
+
+
+export default class BroadcastService {
+
+  public async createBroadcast(broadcast: IBroadcastOptional): Promise<IBroadcast> {
+    return db.broadcast.create(broadcast);
+  }
+
+  public async getBroadcastById(id: string): Promise<IBroadcast | null> {
+    return db.broadcast.findById(id);
+  }
+
+
+  public async getBroadcast(filter: IBroadcastOptional): Promise<IBroadcast[]> {
+    return db.broadcast.findSelection(filter);
+  }
+
+  public async getAllBroadcast(): Promise<IBroadcast[]> {
+    return db.broadcast.findAll();
+  }
+
+  public async getBroadcastStatistics(): Promise<any> {
+    const broadcastStatisticsAggregate = [
+      // 1. Join recipients
+      {
+        $lookup: {
+          from: "broadcast_recipients",
+          localField: "_id",
+          foreignField: "broadcastId",
+          as: "recipients"
+        }
+      },
+
+      // 2. Unwind - keep only documents that actually have recipients
+      {
+        $unwind: "$recipients"   // ← removed preserveNullAndEmptyArrays
+                                //    → broadcasts with 0 recipients disappear here
+      },
+
+      // 3. Project + flags
+      {
+        $project: {
+          provider: "$provider",
+          type: "$type",
+          // createdAt: "$createdAt",           // not needed anymore
+          isDelivered:     { $in: ["$recipients.status", [1, 2]] },
+          isFailed:        { $eq:  ["$recipients.status", 0] },
+          isToday: {
+            $gte: ["$recipients.createdAt", { $dateTrunc: { date: "$$NOW", unit: "day" } }]
+          },
+          isThisMonth: {
+            $gte: ["$recipients.createdAt", { $dateTrunc: { date: "$$NOW", unit: "month" } }]
+          }
+        }
+      },
+
+      // 4. Facet with grouping
+      {
+        $facet: {
+          providers: [
+            {
+              $group: {
+                _id: "$provider",
+                totalSent:           { $sum: 1 },
+                totalSentThisMonth:  { $sum: { $cond: ["$isThisMonth",  1, 0] } },
+                totalSentToday:      { $sum: { $cond: ["$isToday",      1, 0] } },
+                totalFailedToday:    { $sum: { $cond: [{ $and: ["$isToday", "$isFailed"] }, 1, 0] } }
+              }
+            },
+            {
+              $project: {
+                name: {
+                  $switch: {
+                    branches: [
+                      { case: { $eq: ["$_id", 1] }, then: "WEB MAIL" },
+                      { case: { $eq: ["$_id", 2] }, then: "AWS SES" },
+                      { case: { $eq: ["$_id", 3] }, then: "BREVO" }
+                    ],
+                    default: "Unknown"
+                  }
+                },
+                totalSent:           1,
+                totalSentThisMonth:  1,
+                totalSentToday:      1,
+                totalFailedToday:    1,
+                _id:                 0
+              }
+            },
+            { $sort: { name: 1 } }
+          ],
+
+          types: [
+            {
+              $group: {
+                _id: "$type",
+                totalSent:           { $sum: 1 },
+                totalSentThisMonth:  { $sum: { $cond: ["$isThisMonth",  1, 0] } },
+                totalSentToday:      { $sum: { $cond: ["$isToday",      1, 0] } },
+                totalFailedToday:    { $sum: { $cond: [{ $and: ["$isToday", "$isFailed"] }, 1, 0] } }
+              }
+            },
+            {
+              $project: {
+                name: {
+                  $switch: {
+                    branches: [
+                      { case: { $eq: ["$_id", 1] }, then: "Transactional" },
+                      { case: { $eq: ["$_id", 2] }, then: "Broadcast" }
+                    ],
+                    default: "Unknown"
+                  }
+                },
+                totalSent:           1,
+                totalSentThisMonth:  1,
+                totalSentToday:      1,
+                totalFailedToday:    1,
+                _id:                 0
+              }
+            },
+            { $sort: { name: 1 } }
+          ]
+        }
+      },
+
+      // 5. Final output shape
+      {
+        $project: {
+          providers: "$providers",
+          types:     "$types"
+        }
+      }
+    ];
+    return db.broadcast.findByAggregate(broadcastStatisticsAggregate)
+  }
+
+  public async updateBroadcast(filter:any, broadcast: IBroadcastOptional): Promise<IBroadcast | null> {
+    return db.broadcast.update(filter, broadcast);
+  }
+
+  public async deleteBroadcast(id: string): Promise<IBroadcast | null> {
+    return db.broadcast.delete(id);
+  }
+}

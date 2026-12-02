@@ -2,6 +2,7 @@ import fs from "fs";
 import jwt from "jsonwebtoken";
 // import dotenv from "dotenv";
 import momentTZ from "moment-timezone";
+import { Telegraf } from "telegraf";
 import moment  from "moment";
 import nodemailer  from "nodemailer";
 import { Readable } from 'stream';
@@ -10,6 +11,7 @@ import Identity from "./Identity";
 import { bookmakersServiceContainer } from './BookmakerMarketFuncs';
 import { IUserToken } from "./types.d";
 import config from '../utils/config';
+import logger from '../utils/logger';
 
 
 
@@ -43,16 +45,10 @@ export const SMTP_SETTINGS_1 = {password:config.stmp[1].password, email:config.s
  * @param {boolean} remember - Optional. Indicates whether the token should have a longer expiration (default is true).
  * @returns {string} The generated JWT token.
  */
-export const createToken = (type:string,value:object|string,remember=true):string =>{
-  const JWTSecret = config.jwt
-  if(JWTSecret){
-    return jwt.sign({[type]:value},JWTSecret,{
-      expiresIn:remember?maxAge * 30:maxAge / 30
-    })
-  }
-  else{
-    throw new Error("JWT Secret not set")
-  }
+export const createToken = (type:string,value:object|string, secret: string, remember=true):string =>{
+  return jwt.sign({[type]:value},secret,{
+    expiresIn:remember?maxAge * 30:maxAge / 30
+  })
 }
 
 export const generateToken = (id: string) => {
@@ -132,20 +128,87 @@ export const randomInt = (min, max) =>  {
     return min + Math.floor((max - min) * Math.random());
 }
 
+export async function sendTelegramAlert(text) {
+  try{
+    const bot = new Telegraf(config.telegramAlertBot);
+    await bot.telegram.sendMessage(
+      config.telegramCEOChatID,
+      text,
+      { parse_mode: 'HTML' }
+    );
+  }  
+  catch(err){
+    logger.error(`Failed to send telegram message(${text}): ${err}`)
+  }
+}
 
-export const createUserAgent = (req:any):any => {
-    const ip = req.headers['x-forwarded-for'] || req.connection.remoteAddress || req.ip;
-    // console.log(req.ip,req.headers['x-forwarded-for'],req.connection.remoteAddress,req.headers,req.connection)
-    // console.log({userAgent})
-    let userAgent = req.useragent;
-    const browser = userAgent.browser+ " "+userAgent.version;
-    const type = userAgent.isMobile ? 'Mobile' : userAgent.isTablet ? 'Tablet' : 'Desktop';
-    const model = userAgent.platform+` (${userAgent.os})`;
-    const firstLogin = new Date()
-    // const firstLogin = Date.now() //timestamp
-    // const os = req.headers["sec-ch-ua-platform"] || userAgent.platform
-    userAgent = {model,firstLogin,lastLogin:firstLogin,location:"Nigeria",browser,ip,type,useragent:req.get('User-Agent'),notificationSubscription:null,status:1}
-    return userAgent
+
+export const maskLast6 = (str: string) => {
+  if (!str || str.length < 6) {
+    return str;
+  }
+  return str.slice(0, -6) + "XX".toLowerCase();
+}
+
+export const cleanupIPAddr = (req:any) =>{
+  let ip = 'unknown'
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) {
+    // Handle string or array (express sometimes gives array)
+    const forwarded = Array.isArray(xff) ? xff[0] : xff;
+    ip = forwarded.split(',')[0].trim(); // → "172.68.159.53" style
+  } else {
+    ip = req.socket.remoteAddress || req.connection.remoteAddress || req.ip || 'unknown';
+  }
+
+  // Optional: remove IPv6 prefix if it's IPv4-mapped (common in some environments)
+  if (ip.startsWith('::ffff:') && ip.length > 7) {
+    ip = ip.substring(7);
+  }
+  return ip
+}
+export const getIpInfo = async(ip:string) =>{
+  try {
+    
+    const response = await fetch(`http://ip-api.com/json/${ip}`);
+    
+    if (!response.ok) {
+      logger.error(`HTTP error! Status:: ${response.status}`)
+      return null;
+    }
+    
+    const data = await response.json();
+    
+    if (data.status === "fail") {
+      logger.error(`Error fetching IP info(API returned fail status): ${data.message}`)
+      return null;
+    }
+    
+    return data;
+  } catch (error) {
+    logger.error(`Error fetching IP info: ${error}`)
+    return null;
+  }
+}
+
+export const createUserAgent = async (req:any) => {
+  const ip = cleanupIPAddr(req)
+  // console.log(req.ip,req.headers['x-forwarded-for'],req.connection.remoteAddress,req.headers,req.connection)
+  // console.log({userAgent})
+  let userAgent = req.useragent;
+  const browser = userAgent.browser+ " "+userAgent.version;
+  const type = userAgent.isMobile ? 'Mobile' : userAgent.isTablet ? 'Tablet' : 'Desktop';
+  const model = userAgent.platform+` (${userAgent.os})`;
+  const firstLogin = new Date()
+  // const firstLogin = Date.now() //timestamp
+  // const os = req.headers["sec-ch-ua-platform"] || userAgent.platform
+  const IpInfo = await getIpInfo(ip)
+  let location = "anonymous"
+  if(IpInfo){
+    location = `${IpInfo.city}, ${IpInfo.country}`
+  }
+  userAgent = {model,firstLogin,lastLogin:firstLogin,location,browser,ip,type,useragent:req.get('User-Agent'),notificationSubscription:null,status:1}
+  return {userAgent, IpInfo}
 }
 
 // Recursively update an object
@@ -669,7 +732,7 @@ export const ourBookmakers = [
   },
   {
     folder:"betwgb",
-    name:"Betwgb",
+    name:"BetWGB",
     icon:"https://oddsplug.com/bucket/bookmakers/betwgb1.png",
     link:"https://www.betwgb.com/",
     status:1
@@ -1052,3 +1115,106 @@ export const filterArbitragesByUserSettings = (data: any, filter: any) => {
     return allBookmakersValid;
   });
 }
+
+
+export const fillMissingStats = (currentStats: any) => {
+  const providersList = ["AWS SES", "BREVO", "WEB MAIL"];
+  const typesList = ["Transactional", "Broadcast", "Others"];
+
+  // Default object structure for new entries
+  const defaultValues = {
+    totalSent: 0,
+    totalSentThisMonth: 0,
+    totalSentToday: 0,
+    totalFailedToday: 0
+  };
+
+  // 1. Fill Providers
+  const normalizedProviders = providersList.map(pName => {
+    // Find if the provider already exists in the currentStats
+    const existing = currentStats.providers.find((p: any) => p.name === pName);
+    
+    // Return existing data OR the name + default zeros
+    return existing ? existing : { ...defaultValues, name: pName };
+  });
+
+  // 2. Fill Types
+  const normalizedTypes = typesList.map(tName => {
+    // Find if the type already exists in the currentStats
+    const existing = currentStats.types.find((t: any) => t.name === tName);
+    
+    // Return existing data OR the name + default zeros
+    return existing ? existing : { ...defaultValues, name: tName };
+  });
+
+  return {
+    providers: normalizedProviders,
+    types: normalizedTypes
+  };
+};
+
+
+export const generateUsernameVariations = (base:string): string[] =>  {
+
+  const variations = new Set(); // Use a Set to avoid accidental duplicates
+
+  // Variation A: Removing trailing numbers AND special characters (Alphabet only)
+  // First removes non-alphabets, then removes any digits that might be left
+  const allNonAlphabetTrailling = base.replace(/[^a-zA-Z]*$/, '')
+  variations.add(allNonAlphabetTrailling);
+
+  // Variation B: Removing trailing numbers AND special characters (Alphabet only)
+  // First removes non-alphabets, then removes any digits that might be left
+  const cleanAlphabetOnly = base.replace(/[^a-zA-Z]/g, '');
+  variations.add(cleanAlphabetOnly);
+
+
+  // Variation C: Removing only special characters (keeping numbers)
+  // Replaces everything that isn't a letter or a number
+  const onlySpecialRemoved = base.replace(/[^a-zA-Z0-9]/g, '');
+  variations.add(onlySpecialRemoved);
+
+  // Variation D: The username by simply removing the @ and domain
+  variations.add(base);
+
+  // Variation E: Username with 2 additional random numbers
+  const twoDigits = Math.floor(10 + Math.random() * 90);
+  variations.add(`${cleanAlphabetOnly}${twoDigits}`);
+
+  // Variation F: Username with 4 additional random numbers
+  let fourDigits = Math.floor(1000 + Math.random() * 9000);
+  variations.add(`${cleanAlphabetOnly}${fourDigits}`);
+
+  // Variation G: Base username with 4 additional random numbers
+  fourDigits = Math.floor(1000 + Math.random() * 9000);
+  variations.add(`${base}${fourDigits}`);
+
+
+    // console.log(variations)
+  return Array.from(variations) as string[];
+};
+
+
+export const upsertVerification = (
+   verifications: any[],
+  newVerification: any
+): { isVerified: boolean; updatedVerifications: any[] } => {
+  const current = verifications ?? [];
+  const index = current.findIndex(
+    (v) => v.type === newVerification.type && v.value === newVerification.value
+  );
+
+  // `isVerified` is about the entry as it was BEFORE this change (there may be no such entry yet)
+  const isVerified = index !== -1 && current[index].verifiedOn instanceof Date;
+
+  // The given list is left untouched: the changed list is a new one
+  const updatedVerifications =
+    index !== -1
+      ? current.map((v, i) => (i === index ? { ...newVerification } : v)) // replace the existing entry
+      : [...current, { ...newVerification }]; // add a new entry
+
+  return {
+    isVerified,
+    updatedVerifications,
+  };
+};

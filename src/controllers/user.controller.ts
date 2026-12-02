@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import SupportService from '../services/support.service';
-import { cloneBookmakers, createUserAgent, generateAccessToken, generateRefreshToken, ourBookmakers, ourSports } from '../utils/helpers';
+import { cloneBookmakers, createUserAgent, generateAccessToken, generateRefreshToken, ourBookmakers, ourSports, sendTelegramAlert } from '../utils/helpers';
 import logger from '../utils/logger';
 import RecommendationService from '../services/recommendation.service';
 import { AuthRequest } from '../types/express';
@@ -62,11 +62,14 @@ export const submitSupport = async (req: Request, res: Response) => {
   try {
     const {fullName,email,subject,message} = req.body;
     if(!fullName || !email || !subject || !message){
-      return res.status(400).json({status:false, message: "All fields are required"});
+      return res.json({status:false, message: "All fields are required"});
     }
-    const userAgent = createUserAgent(req)
+    const { userAgent, IpInfo } = await createUserAgent(req);
     const supportService = new SupportService()
     const createSupport = await supportService.createSupport({fullName,email,subject,message,IPAddress:userAgent.ip})
+
+    const alert = `📩 New contact us enquiry submitted\n ${fullName} from ${userAgent?.location} submitted support message: '${subject}'`
+    await sendTelegramAlert(alert)
     if(createSupport){
       res.status(200).json({"status":true,message:"We have received your message, our support team will process it and get back to you if needed"});      
     }
@@ -88,13 +91,15 @@ export const submitRecommend = async (req: AuthRequest, res: Response) => {
   try {
     const {topic,description} = req.body;
     if(!topic || !description){
-      return res.status(400).json({status:false, message: "All fields are required"});
+      return res.json({status:false, message: "All fields are required"});
     }
   
     const authId = req.auth?._id
     const recommendationService = new RecommendationService()
     const createRecommendation = await recommendationService.createRecommendation({topic,description,authId})
     if(createRecommendation){
+      const alert = `🤔Bookmaker suggestion📚\n ${req.auth?.username} submitted a bookmaker suggestion`
+      await sendTelegramAlert(alert)
       res.status(200).json({"status":true,message:"Recommendation submitted successfully",data:createRecommendation});      
     }
     else{
@@ -112,7 +117,7 @@ export const submitRecommendationVote = async (req: AuthRequest, res: Response) 
   try {
     const {isUp,id} = req.body;
     if(!id){
-      return res.status(400).json({status:false, message: "All fields are required"});
+      return res.json({status:false, message: "All fields are required"});
     }
   
     const authId = req.auth?._id
@@ -136,7 +141,7 @@ export const submitRecommendationComment = async (req: AuthRequest, res: Respons
   try {
     const {replyId,message,recommendationId} = req.body;
     if(!message){
-      return res.status(400).json({status:false, message: "Message field is required"});
+      return res.json({status:false, message: "Message field is required"});
     }
   
     const authId = req.auth?._id
@@ -151,6 +156,8 @@ export const submitRecommendationComment = async (req: AuthRequest, res: Respons
       createRecommendationComment = await recommendationCommentService.createRecommendationComment({message,authId,recommendationId,status:1})
     }
     if(createRecommendationComment){
+      const alert = `🤔Bookmaker suggestion📚\n ${req.auth?.username} submitted a bookmaker suggestion comment`
+      await sendTelegramAlert(alert)
       res.status(200).json({"status":true,message:"Comment submitted successfully", data:createRecommendationComment});      
     }
     else{
@@ -168,7 +175,7 @@ export const saveBet = async (req: AuthRequest, res: Response) => {
   try {
     const {betId,betType,calculatorValues,historyLength} = req.body;
     if(!betId){
-      return res.status(400).json({status:false, message: "Bet ID is required"});
+      return res.json({status:false, message: "Bet ID is required"});
     }
   
     const authId = req.auth?._id
@@ -317,18 +324,20 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       settings = userSettings[0]
     }
     const subscriptionService = new SubscriptionService()
-    const subscriptions = await subscriptionService.getSubscriptionHistories({authId, status:1})
-    let subscription = {}
-    if(subscriptions.length > 0){
-      subscription = subscriptions[0]
-    }
+    // const subscriptions = await subscriptionService.getSubscriptionHistories({authId, status:1})
+    // let subscription = {}
+    // if(subscriptions.length > 0){
+    //   subscription = subscriptions[0]
+    // }
+    const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+
     const userService = new UserService()
     const users = await userService.getUserDetail({authId:authId})
     let profile = {}
     if(users.length == 1){
       profile = users[0]
     }
-    res.status(200).json({"status":true,data:{recentBets:userBets,settings,subscription, profile }});
+    res.status(200).json({"status":true,data:{recentBets:userBets,settings,activeSubscriptions:activeSubscriptions, profile }});
 
   }
   catch (error: any) {
@@ -415,33 +424,63 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
     const auth = req.auth
     // Check if required fields are filled
     if(user.firstName == "" || user.lastName == "" || user.email == "" || user.username == ""){
-      return res.status(400).json({status:false, message: "Fill all required fields"});
+      return res.json({status:false, message: "Fill all required fields"});
     }
     // Check if email is valid
     if(!user.email.match(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/)){
-      return res.status(400).json({status:false, message: "Invalid email address"});
+      return res.json({status:false, message: "Invalid email address"});
     }
     // Check if email and username are unique
     const authService = new AuthService()
     const checkEmail = await authService.getAuthentication({email:user.email})
     if(checkEmail.length > 0 && !auth._id.equals(checkEmail[0]._id)){
-      return res.status(400).json({status:false, message: "Email already exists"});
+      return res.json({status:false, message: "Email already exists"});
     }
     const checkUsername = await authService.getAuthentication({username:user.username})
     if(checkUsername.length > 0 && !auth._id.equals(checkUsername[0]._id)){
-      return res.status(400).json({status:false, message: "Username already exists"});
+      return res.json({status:false, message: "Username already exists"});
     }
 
     // Update authentication
-    const authUser = {id: auth._id as string, email: user.email as string, role: auth.role, username: user.username, sec: auth.password as string }
+    const isEmailVerified = await authService.isEmailVerified(auth.email || "", auth.verifications)
+    const needsVerification = isEmailVerified ? false : "email";
+    const authId = new mongoose.Types.ObjectId(auth.id as string);
+    const subscriptionService = new SubscriptionService()
+    const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+    const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+
+    const authUser = {id: auth._id as string, email: user.email as string, role: auth.role, username: user.username, sec: auth.password as string, status }
     const accessToken = generateAccessToken(authUser);
     const refreshToken = generateRefreshToken(authUser);
 
+    const verificationsArchive =  req.auth.verificationsArchive
+    let verifications =  req.auth.verifications
+
+    //Update verification archive
+    if(req.auth.email != user.email){
+      // There is a change in email      
+      if(verifications && verifications.length != 0){
+        const emailVerification = verifications.find(v => 
+          v.type === "email" && v.value === auth.email
+        );
+        verifications = verifications.filter(
+          v => v.type !== "email" || v.value !== auth.email
+        );
+        verificationsArchive.push(emailVerification)
+        verifications.push({type:"email", value:user.email,verifiedOn:false})       
+      }
+      else{
+        logger.error(`Verifications does not exist for ${user.email}`)
+      }
+    }
+
     // Update authentication
-    const updateAuth = await authService.updateAuthentication({_id:auth._id},{email:user.email,username:user.username,dialingCode:user.dialingCode,mobile:user.mobile,JWT:refreshToken})
+    const updateAuth = await authService.updateAuthentication({_id:auth._id},{email:user.email,username:user.username,dialingCode:user.dialingCode,mobile:user.mobile,JWT:refreshToken, verifications, verificationsArchive})
     if(!updateAuth){
       return res.status(500).json({"status":false,  message: "Error: Failed to update user" });  
     }
+
+
 
     const address = {
       address:user.address,
@@ -495,12 +534,14 @@ export const pay4Subscription = async (req: AuthRequest, res: Response) => {
     const auth = req.auth
     const startDate = new Date();
     const endDate = new Date(startDate);
-    const userAgent = createUserAgent(req)
+    const { userAgent, IpInfo } = await createUserAgent(req);
     endDate.setDate(startDate.getDate() + Number(subscribe.plan.durationInDays));
     const newSubscription = {authId:auth._id, planId:new mongoose.Types.ObjectId(subscribe.plan._id), amount:subscribe.plan.amount, currency:subscribe.plan.currency, startDate, endDate, transactionId:subscribe.transactionId, paymentMethod:subscribe.paymentMethod, paymentDate:startDate, status:subscribe.isSuccessful?1:-2,IPAddress:userAgent.ip,transactionData:subscribe.transactionData }
     const subscriptionService = new SubscriptionService()
     const createSubscription = subscriptionService.createSubscription(newSubscription)
     if(createSubscription){
+      const alert = `💰New subscription 🤑\n User paid ${subscribe.plan.currency}${subscribe.plan.amount} using ${subscribe.paymentMethod}`
+      await sendTelegramAlert(alert)
       return res.status(200).json({"status":true,message:"Subscription registration successfully",data:createSubscription});
     }
     return res.status(500).json({"status":false,  message: "Failed to register subscription" });

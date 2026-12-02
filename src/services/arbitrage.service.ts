@@ -28,6 +28,11 @@ export default class ArbitrageService{
     return db.arbitrage.findDetailed(filter);
   }
   
+  
+
+  public async updateBookingCode(filter:any, updates: object): Promise<any> {
+    return db.arbitrage.updateBookingCode(filter, updates);
+  }
 
   public async updateArbitrage(filter:any, arbitrage: Partial<IArbitrage> | any): Promise<IArbitrage | null> {
     return db.arbitrage.update(filter, arbitrage);

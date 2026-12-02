@@ -3,6 +3,9 @@ import mongoose from 'mongoose';
 import { IDatabase } from '../IDatabase';
 import { UserDetailRepository } from './repositories/user-detail.repository';
 import { SupportRepository } from './repositories/support.repository';
+import { ActivityRepository } from './repositories/activity.repository';
+import { BroadcastRepository } from './repositories/broadcast.repository';
+import { BroadcastRecipientRepository } from './repositories/broadcast-recipient.repository';
 import { UserSettingRepository } from './repositories/user-setting.repository';
 import { AdministratorRepository } from './repositories/administrator.repository';
 import { AuthenticationRepository } from './repositories/authentication.repository';
@@ -21,6 +24,12 @@ export class MongoDB implements IDatabase {
     userDetail: UserDetailRepository;
 
     support: SupportRepository;
+
+    activity: ActivityRepository;
+
+    broadcast: BroadcastRepository;
+
+    broadcastRecipient: BroadcastRecipientRepository;
 
     subscription: SubscriptionRepository;
 
@@ -49,6 +58,10 @@ export class MongoDB implements IDatabase {
   constructor() {
     this.userDetail = new UserDetailRepository();
     this.support = new SupportRepository();
+    this.activity = new ActivityRepository();
+    this.broadcast = new BroadcastRepository();
+    this.broadcastRecipient = new BroadcastRecipientRepository();
+    this.activity = new ActivityRepository();
     this.subscription = new SubscriptionRepository();
     this.userBet = new UserBetRepository();
     this.userSetting = new UserSettingRepository();

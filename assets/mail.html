@@ -2,6 +2,7 @@
   <meta charset="UTF-8">
   <meta content="width=device-width, initial-scale=1" name="viewport">
   <meta name="x-apple-disable-message-reformatting">
+  <meta name="color-scheme" content="light dark">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta content="telephone=no" name="format-detection">
   <title>{{PAGE_TITLE}}</title><!--[if (mso 16)]>
@@ -45,87 +46,20 @@ a[x-apple-data-detectors] {
 	line-height:0;
 	mso-hide:all;
 }
-/* .ci:hover a.ch, .ci:hover button.ch {
-	background:#49E2B6!important;
-}
-.ci:hover {
-	border-color:#42d159 #42d159 #42d159 #42d159!important;
-	background:#49E2B6!important;
-	border-style:solid solid solid solid!important;
-}
-td .ci:hover a.ch-1728310946996 {
-	background:#F2FBFF!important;
-	color:#2b5d68!important;
-}
-td .ci-1728310947017:hover {
-	background:#F2FBFF!important;
-	border-color:#2b5d68 #2b5d68 #2b5d68 #2b5d68!important;
-}
-td .ci:hover a.ch-1728310978758 {
-	background:#F2FBFF!important;
-	color:#2b5d68!important;
-}
-td .ci-1728310978758:hover {
-	background:#F2FBFF!important;
-	border-color:#2b5d68 #2b5d68 #2b5d68 #2b5d68!important;
-}
-td .ci:hover a.ch-1728310991958 {
-	background:#F2FBFF!important;
-	color:#2b5d68!important;
-}
-td .ci-1728310991958:hover {
-	background:#F2FBFF!important;
-	border-color:#2b5d68 #2b5d68 #2b5d68 #2b5d68!important;
-}
-td .ci:hover a.ch-1728310993725 {
-	background:#F2FBFF!important;
-	color:#2b5d68!important;
-}
-td .ci-1728310993725:hover {
-	background:#F2FBFF!important;
-	border-color:#2b5d68 #2b5d68 #2b5d68 #2b5d68!important;
-} */
 
-/* Gemini */
-.ci:hover a.ch, .ci:hover button.ch {
-  background:#2b3247!important;
-}
-.ci:hover {
-  border-color:#2b3247 #2b3247 #2b3247 #2b3247!important;
-  background:#2b3247!important;
-  border-style:solid solid solid solid!important;
-}
-td .ci:hover a.ch-1728310946996 {
-  background:#d0d1d6!important;
-  color:#0e1323!important;
-}
-td .ci-1728310947017:hover {
-  background:#d0d1d6!important;
-  border-color:#0e1323 #0e1323 #0e1323 #0e1323!important;
-}
-td .ci:hover a.ch-1728310978758 {
-  background:#d0d1d6!important;
-  color:#0e1323!important;
-}
-td .ci-1728310978758:hover {
-  background:#d0d1d6!important;
-  border-color:#0e1323 #0e1323 #0e1323 #0e1323!important;
-}
-td .ci:hover a.ch-1728310991958 {
-  background:#d0d1d6!important;
-  color:#0e1323!important;
-}
-td .ci-1728310991958:hover {
-  background:#d0d1d6!important;
-  border-color:#0e1323 #0e1323 #0e1323 #0e1323!important;
-}
-td .ci:hover a.ch-1728310993725 {
-  background:#d0d1d6!important;
-  color:#0e1323!important;
-}
-td .ci-1728310993725:hover {
-  background:#d0d1d6!important;
-  border-color:#0e1323 #0e1323 #0e1323 #0e1323!important;
+@media (prefers-color-scheme: dark) {
+  body, .es-wrapper-color { background-color: #121212 !important; color: #e0e0e0 !important; }
+  .cp, .co { background-color: #1e1e1e !important; }
+  h1, h2, h3, p { color: #e0e0e0 !important; }
+  a { color: #49e2b6 !important; } /* Keep brand accents visible */
+  .cn { background-color: #0a0f1f !important; } /* Darker footer */
+  /* Button adjustments */
+  .ci { background-color: #2b3247 !important; border-color: #2b3247 !important; }
+  .ch { color: #ffffff !important; }
+  /* Avoid pure black/white for better inversion */
+  /* Swap images if dark variants exist, e.g., using CSS or picture element (limited support) */
+  /* Example swap */
+  /* img[src*="oddsplug_golden_dark.png"] { content: url("https://oddsplug.com/bucket/email/oddsplug_golden_white.png") !important; }  */
 }
 
 @media only screen and (max-width:600px) {p, ul li, ol li, a { line-height:150%!important } h1, h2, h3, h1 a, h2 a, h3 a { line-height:120%!important } h1 { font-size:30px!important; text-align:left } h2 { font-size:24px!important; text-align:left } h3 { font-size:20px!important; text-align:left }   .cp h3 a, .co h3 a, .cn h3 a { font-size:20px!important; text-align:left }  .cp p, .cp ul li, .cp ol li, .cp a { font-size:14px!important } .co p, .co ul li, .co ol li, .co a { font-size:14px!important } .cn p, .cn ul li, .cn ol li, .cn a { font-size:12px!important } .cm p, .cm ul li, .cm ol li, .cm a { font-size:12px!important } *[class="gmail-fix"] { display:none!important } .ck, .ck h1, .ck h2, .ck h3 { text-align:center!important }   .cj img, .ck img, .cl img { display:inline!important } .ci { display:inline-block!important } a.ch, button.ch { font-size:18px!important; display:inline-block!important } .ce table, .cf, .cg { width:100%!important } .cb table, .cc table, .cd table, .cb, .cd, .cc { width:100%!important; max-width:600px!important }  .adapt-img { width:100%!important; height:auto!important }  .by { padding-right:0!important }  .bw { padding-top:0!important }  .bu { padding-bottom:20px!important }       table.bp, .esd-block-html table { width:auto!important } table.bo { display:inline-block!important } table.bo td { display:inline-block!important }                                         }
@@ -187,7 +121,10 @@ td .ci-1728310993725:hover {
                       <td align="left" style="padding:0;Margin:0;padding-bottom:10px"><h1 style="Margin:0;line-height:34.4px;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;font-size:24px;font-style:normal; font-weight:bold;color:#191335">{{MAIL_SUBJECT}}</h1></td>
                      </tr>
                      <tr>
-                      <td align="left" style="padding:0;Margin:0;padding-top:10px;padding-bottom:10px"><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px">{{MAIL_GREETINGS}}</p><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px"><br></p><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px">{{MAIL_BODY}}<br></p></td>
+                      <td align="left" style="padding:0;Margin:0;padding-top:10px;padding-bottom:10px"><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px">{{MAIL_GREETINGS}}</p><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px"><br></p><p style="Margin:0;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Inter, Arial, sans-serif;line-height:24px;color:#191335;font-size:16px">
+                        {{MAIL_BODY}}
+                        
+                        <br></p></td>
                      </tr>
                    </tbody></table></td>
                  </tr>
@@ -255,12 +192,27 @@ td .ci-1728310993725:hover {
                      <tbody><tr>
                       <td align="right" class="ck" style="padding:0;Margin:0;padding-top:10px;padding-bottom:30px;font-size:0">
                        <table cellpadding="0" cellspacing="0" class="bp bo" dir="ltr" role="presentation" style="mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;border-spacing:0px">
-                         <tbody><tr>
-                          <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px"><a target="_blank" href="https://www.facebook.com/share/17kejrJVu6/?mibextid=wwXIfr" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/facebook-circle-white.png" alt="Fb" title="Facebook" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a></td>
+                         <tbody><tr>                         
+
+                          <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px"><a target="_blank" href="https://t.me/OddsplugHQ" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px">                            
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24px" height="24px" shape-rendering="geometricPrecision" text-rendering="geometricPrecision" image-rendering="optimizeQuality" fill-rule="evenodd" clip-rule="evenodd" viewBox="0 0 512 512"><path fill="#fff" d="M512 256C512 114.62 397.38 0 256 0S0 114.62 0 256s114.62 256 256 256 256-114.62 256-256zm-396.12-2.7c74.63-32.52 124.39-53.95 149.29-64.31 71.1-29.57 85.87-34.71 95.5-34.88 2.12-.03 6.85.49 9.92 2.98 2.59 2.1 3.3 4.94 3.64 6.93.34 2 .77 6.53.43 10.08-3.85 40.48-20.52 138.71-29 184.05-3.59 19.19-10.66 25.62-17.5 26.25-14.86 1.37-26.15-9.83-40.55-19.27-22.53-14.76-35.26-23.96-57.13-38.37-25.28-16.66-8.89-25.81 5.51-40.77 3.77-3.92 69.27-63.5 70.54-68.9.16-.68.31-3.2-1.19-4.53s-3.71-.87-5.3-.51c-2.26.51-38.25 24.3-107.98 71.37-10.22 7.02-19.48 10.43-27.77 10.26-9.14-.2-26.72-5.17-39.79-9.42-16.03-5.21-28.77-7.97-27.66-16.82.57-4.61 6.92-9.32 19.04-14.14z"/></svg>                          
+                          </a></td>
+
+                          <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px">
+                            
+                            <a target="_blank" href="https://x.com/oddsplugx" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px">
+                              <img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/x-circle-white.png" alt="X" title="X" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic">
+                            </a>
+                          </td>
                           <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px"><a target="_blank" href="https://www.instagram.com/oddsplughq" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/instagram-circle-white.png" alt="Ig" title="Instagram" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a></td>
                           <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px"><a target="_blank" href="https://youtube.com/@oddsplug" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/youtube-circle-white.png" alt="Yt" title="YouTube" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a></td>
-                          <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px"><a target="_blank" href="https://www.tiktok.com/oddsplughq" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/tiktok-circle-white.png" alt="TikTok" title="TikTok" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a></td>
-                          <td align="center" valign="top" style="padding:0;Margin:0"><a target="_blank" href="https://x.com/oddsplugx" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/x-circle-white.png" alt="X" title="X" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a></td>
+                          <td align="center" valign="top" style="padding:0;Margin:0;padding-right:20px">                            
+                            <a target="_blank" href="https://www.facebook.com/share/17kejrJVu6/?mibextid=wwXIfr" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/facebook-circle-white.png" alt="Fb" title="Facebook" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a>
+                          </td>
+
+                          <td align="center" valign="top" style="padding:0;Margin:0">
+                            <a target="_blank" href="https://www.tiktok.com/oddsplughq" style="-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;text-decoration:underline;color:#FFFFFF;font-size:14px"><img src="https://tlr.stripocdn.email/content/assets/img/social-icons/circle-white/tiktok-circle-white.png" alt="TikTok" title="TikTok" width="24" height="24" style="display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic"></a>
+                          </td>
                          </tr>
                        </tbody></table></td>
                      </tr>

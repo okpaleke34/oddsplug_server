@@ -29,6 +29,9 @@ export interface IUserDetail extends Document {
     registeredOn: string;
 }
 
+// registeredIP, registeredOn was saved in the device data, the lastLogin is the m,ost recent device data
+// lastSeen, and lastIp can be seen on the most recent activities from the user
+
 const userDetailSchema: Schema = new Schema({
     authId: { type: mongoose.Types.ObjectId, ref: 'Authentication', required: true },
     firstName: { type: String, required: false },

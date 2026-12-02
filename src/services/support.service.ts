@@ -17,6 +17,10 @@ export default class SupportService {
     return db.support.findSelection(filter);
   }
 
+  public async countSupport(filter: ISupportOptional): Promise<number > {
+    return db.support.countSelection(filter);
+  }
+
   public async getAllSupport(): Promise<ISupport[]> {
     return db.support.findAll();
   }

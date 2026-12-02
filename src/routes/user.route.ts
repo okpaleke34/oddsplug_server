@@ -16,7 +16,7 @@ router.use(authenticateUserToken);
 
 router.get("/dashboard",user.dashboardInit);
 router.get("/bet-settings",user.betSettingsInit);
-router.get("/profile",user.getProfile);
+router.get("/profile",user.getProfile); 
 
 router.get("/bet-histories",user.betHistories);
 router.get("/get-monthly-profit/:year/:month",user.getMonthlyProfit);

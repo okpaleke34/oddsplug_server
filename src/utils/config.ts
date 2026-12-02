@@ -8,6 +8,9 @@ const config = {
     jwt: process.env.JWT_SECRET || "",
     refreshToken: process.env.REFRESH_TOKEN_SECRET || "",
     accessToken: process.env.ACCESS_TOKEN_SECRET || "",
+    verificationToken: process.env.VERIFICATION_TOKEN_SECRET || "",
+    // Address of the website, used in the links we email (verification link). Set WEBSITE_URL in development.
+    websiteURL: (process.env.WEBSITE_URL || "https://oddsplug.com").replace(/\/+$/, ""),
     stmp:[
         {
             password: process.env.STMP_PASSWORD_0 || "",
@@ -27,6 +30,13 @@ const config = {
         private: process.env.VAPID_PRIVATE_KEY || ""
     },
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",
+    telegramAlertBot: process.env.TELEGRAM_ODDSPLUGALERT_BOT_TOKEN || "",
+    telegramCEOChatID: process.env.TELEGRAM_CEO_CHAT_ID || "",
+    rabbitMQURL: process.env.RABBITMQ_URL || "",
+    mongoWebURL: process.env.MONGO_URI || "",
+    mongoEngineURL: process.env.MONGO_ENGINE_URI || "",
+    
+    
 }
 // export default config;
 

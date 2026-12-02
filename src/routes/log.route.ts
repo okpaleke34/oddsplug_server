@@ -1,5 +1,8 @@
+import mongoose, { ObjectId } from 'mongoose';
 import { Router, Request, Response } from 'express';
 import logger, { moduleLogger } from '../utils/logger';
+import ActivityService from '../services/activity.service';
+import { env } from 'process';
 
 
 const router = Router();
@@ -122,5 +125,76 @@ router.get("/write-log", async (req: Request, res: Response): Promise<Response> 
     } catch (err: any) {
         return res.status(500).json({ status: false, message: "log write error", error: err.message });
     }
+});
+
+
+router.post("/activity", async (req: Request, res: Response): Promise<Response> => {
+   try {
+    const events = req.body;
+    const activityService = new ActivityService();
+
+    // 1. Basic validation
+    if (!Array.isArray(events) || events.length === 0) {
+      return res.status(400).json({
+        status: false,
+        message: 'Invalid payload: expected non-empty array of activity events',
+      });
+    }
+
+    // 2. Enrich events with server-side data
+    const enrichedEvents = events.map((event: any) => {
+      // Handle x-forwarded-for (may be comma-separated list or array)
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientIp =
+        typeof forwarded === 'string'
+          ? forwarded.split(',')[0].trim()
+          : Array.isArray(forwarded)
+            ? forwarded[0]
+            : req.ip || null;
+        // Convert userId to ObjectId if present
+        if (event.userId != null && event.userId != undefined && event.userId != "" && event.userId != "anonymous") {
+          const userId = new mongoose.Types.ObjectId(event.userId as string);
+          event.userId = userId;
+          // console.log("Handled userId:", event.userId);
+        }
+        else{
+          // console.log("Cant handle userId:", event.userId);
+        }
+      return {
+        ...event,
+        ipAddress: clientIp,
+        userAgent: req.headers['user-agent'] || null,
+        // Optional future enrichment:
+        // country: geoip?.lookup(clientIp)?.country || null,
+      };
+    });
+
+    // console.log("Enriched Events:", enrichedEvents);
+    // 3. Save via service (supports both single object and array)
+    const saved = await activityService.createActivity(enrichedEvents);
+
+    const count = Array.isArray(saved) ? saved.length : 1;
+
+    return res.status(200).json({
+      status: true,
+      message: `Activity (${count}) recorded successfully`,
+      count,
+    });
+  } catch (error: any) {
+    // Log the error with context
+    logger.error('Failed to process activity events', {
+      error: error.message,
+      stack: error.stack,
+      bodyLength: Array.isArray(req.body) ? req.body.length : 'invalid',
+      // Optional: include first event for debugging (be careful with PII)
+      // sampleEvent: req.body?.[0] || null,
+    });
+
+    return res.status(500).json({
+      status: false,
+      message: 'Failed to save activity',
+      ...(process.env.NODE_ENV === 'development' && { error: error.message }),
+    });
+  }
 });
 export default router;

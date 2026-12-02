@@ -1,10 +1,20 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import MatchedMarketService from '../services/matched-market.service';
 import ArbitrageService from '../services/arbitrage.service';
-import { filterArbList, translateBookmakerMarket } from '../utils/helpers';
+import { fillMissingStats, filterArbList, sendTelegramAlert, translateBookmakerMarket } from '../utils/helpers';
 import logger from '../utils/logger';
 import ExclusionRuleService from '../services/exclusion-rule.service';
 import AuthService from '../services/authentication.service';
+import AdministratorService, { AdministratorError } from '../services/administrator.service';
+import AdministratorActivity from '../infrastructure/mongodb/models/administrator-activity.model';
+import ActivityService from '../services/activity.service';
+import SupportService from '../services/support.service';
+import SubscriptionService from '../services/subscription.service';
+import { getSocketIO } from '../utils/socket';
+import { publishToQueue } from '../consumers/progress.consumer';
+import BroadcastService from '../services/broadcast.service';
+import BroadcastRecipientService from '../services/broadcast-recipient.service';
 
 
 const domain = "https://oddsplug.com"
@@ -50,6 +60,44 @@ export const matchedMarketsPage = async (req: Request, res: Response)=>{
 
 }
 
+
+// What the OTHER bookmakers of this sport were matched to, to help suggest matches for this one:
+// for each market name, which of our markets it was matched to and by how many bookmakers.
+export const matchedMarketsHints = async (req: Request, res: Response)=>{
+  try{
+    const {sport,bookmaker} = req.params
+    const matchedMarketService = new MatchedMarketService();
+    const docs = await matchedMarketService.getMatchedMarketData({sport});
+    const groups = new Map<string, any>();
+    for(const doc of docs as any[]){
+      if(doc.bookmaker === bookmaker) continue
+      const marketsById = new Map<string, any>((Array.isArray(doc.translatedMarkets) ? doc.translatedMarkets : []).map((m:any) => [m.id, m]))
+      const counted = new Set<string>() // one vote per bookmaker market and market of ours
+      for(const item of (Array.isArray(doc.matchedMarkets) ? doc.matchedMarkets : [])){
+        for(const relation of (item?.relation ?? [])){
+          const market = marketsById.get(relation.bookmaker_id)
+          if(!market || !Array.isArray(relation.our_market_path)) continue
+          const path: string[] = relation.our_market_path.slice(0, -1) // our market, without the outcome
+          const voteKey = `${doc.bookmaker}|${market.id}|${path.join('>')}`
+          if(counted.has(voteKey)) continue
+          counted.add(voteKey)
+          const condition: any[] = Array.isArray(market.condition) ? market.condition : []
+          const description = condition.find((pair:any) => pair?.[0] === 'description')?.[1]
+          const specifiers = condition.find((pair:any) => pair?.[0] === 'specifiers')?.[1]
+          const groupKey = `${market.name}|${description ?? ''}|${specifiers ?? ''}|${path.join('>')}`
+          const group = groups.get(groupKey) ?? {name: market.name, description, specifiers, path, count: 0}
+          group.count += 1
+          groups.set(groupKey, group)
+        }
+      }
+    }
+    res.json({status:true, data:[...groups.values()]})
+  }
+  catch(err){
+    logger.error(`Error in matchedMarketsHints: ${err}`)
+    res.status(500).send({status:false,message:`Error Fetching matched market hints: ${err}`})
+  }
+}
 
 export const bookmakerTranslatedMarket = async (req: Request, res: Response)=>{
   try{
@@ -112,10 +160,31 @@ export const bookmakerMatchedMarket = async (req: Request, res: Response)=>{
 
 export const saveMatchedMarketsState = async (req: Request, res: Response)=>{
   try{
-    const {sport,bookmaker,matchedMarket,bookmakerMarket} = req.body
+    const {sport,bookmaker,matchedMarket,bookmakerMarket} = req.body ?? {}
+    // Refuse an incomplete request: saving it would overwrite the stored data with nothing
+    if(typeof sport !== "string" || typeof bookmaker !== "string" || !sport || !bookmaker){
+      return res.status(400).json({status:false,message:"The bookmaker and the sport are required"})
+    }
+    if(!Array.isArray(matchedMarket) || !Array.isArray(bookmakerMarket)){
+      return res.status(400).json({status:false,message:"The matched markets and the bookmaker markets must be sent as lists. Nothing was saved."})
+    }
     const matchedMarketService = new MatchedMarketService();
     const updatedMatchedMarket = await matchedMarketService.updateMatchedMarket({sport,bookmaker},{matchedMarkets:matchedMarket,translatedMarkets:bookmakerMarket});
     if(updatedMatchedMarket){
+      // Note who saved it (a failure here must not undo the save)
+      try {
+        const authId = (req as any).auth?._id
+        if(authId){
+          await AdministratorActivity.create({
+            type: 'match_market',
+            authId,
+            data: { bookmaker, sport, matchedMarkets: matchedMarket.length, bookmakerMarkets: bookmakerMarket.length },
+            status: 1,
+          } as any)
+        }
+      } catch (activityError) {
+        logger.error(`Could not record the match_market activity: ${activityError}`)
+      }
       res.json({status:true,message:"Matched Markets State Saved"})
     }
     else{
@@ -169,6 +238,44 @@ const applyExclusionRule = async (rules: any[]) => {
   }
 }
 
+
+// Example Controller usage
+export const activityPageInit = async (req: Request, res: Response) => {
+  const activityService = new ActivityService();
+  try {
+    // 1. Get the top cards
+    const kpis = await activityService.getDashboardKPIs();
+
+    // 2. Get the Daily Active Users list
+    // const activeUsers = await activityService.getDailyActiveUsersDetails();
+
+    // 3. Get Activity types breakdown
+    const activityTypes = await activityService.getDailyActivityTypes();
+    
+    // 4. Get Graphs (Example: Current week and Current Year)
+    const today = new Date();
+    const startOfWeek = new Date(today); // Calculate your specific start of week logic
+    startOfWeek.setDate(today.getDate() - today.getDay() + 1); // Monday
+    const endOfWeek = new Date(today); // etc...
+    
+    const weeklyGraph = await activityService.getWeeklyUserGraph(startOfWeek, endOfWeek);
+    const yearlyGraph = await activityService.getYearlyUserGraph(2026);
+
+    res.json({status:true,data:{
+      kpis,
+      graphs: {
+        weekly: weeklyGraph,
+        yearly: yearlyGraph
+      },
+      todayActivityDistribution: activityTypes
+    }});
+
+  }
+  catch(err){
+    logger.error(`Error in addExclusionRule: ${err}`)
+    res.status(500).send({status:false,message:`Error saving exclusion rule: ${err}`})
+  }
+};
 
 export const exclusionRulesList = async (req: Request, res: Response)=>{
   try{
@@ -294,28 +401,619 @@ export const deleteExclusionRule = async(req: Request, res: Response)=>{
   }
 }
 
+export const updateBookingCode = async(req: Request, res: Response)=>{
+  try{
+    const {arbId, matchId,outcome,code} = req.body
+    const updates = {[outcome]:code}
+    const arbitrageService = new ArbitrageService();
+    const result = await arbitrageService.updateBookingCode({arbId, matchId}, updates)
+    res.json(result)
+  }
+  catch(err){
+    logger.error(`Error in updateBookingCode: ${err}`)
+    res.status(500).send({status:false,message:`Error updating booking code: ${err}`})
+  }
+}
+
+
+export const getSupportMessages = async(req: Request, res: Response)=>{
+  try{
+    const supportService = new SupportService();
+    const supportMessages = await supportService.getAllSupport()
+    res.json({status:true, data:supportMessages})
+  }
+  catch(err){
+    logger.error(`Error in fetching support messages: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching support messages: ${err}`})
+  }
+}
+
+export const getUnreadSupportMessagesCount = async(req: Request, res: Response)=>{
+  try{
+    const supportService = new SupportService();
+    const totalUnreadSupportMessages = await supportService.countSupport({status:0})
+    res.json({status:true, data:totalUnreadSupportMessages})
+  }
+  catch(err){
+    logger.error(`Error in fetching support messages: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching support messages: ${err}`})
+  }
+}
+
+export const updateSupportMessage = async(req: Request, res: Response)=>{
+  try{
+    const {status, id} = req.body
+    const supportService = new SupportService();
+    const update = await supportService.updateSupport({_id:id},{status})
+    if(update)
+      res.json({status:true, data:"updated successfully"})
+    else
+      res.json({status:false, data:"Failed to update"})
+
+  }
+  catch(err){
+    logger.error(`Error in updating support messages: ${err}`)
+    res.status(500).send({status:false,message:`Error in updating support messages: ${err}`})
+  }
+}
+
+
+
+export const getSubscriptions = async(req: Request, res: Response)=>{
+  const now = new Date();
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+  try{
+    const subscriptionService = new SubscriptionService();
+    const subscriptionsThisMonthAggregate = [
+      {
+        $match: {
+          createdAt: { $gte: startOfMonth, $lte: endOfMonth },
+          status: 1 // optional: only successful ones
+        }
+      },
+      {
+        $lookup: {
+          from: 'authentications',           // collection name (lowercase, plural usually)
+          localField: 'authId',
+          foreignField: '_id',
+          as: 'user'
+        }
+      },
+      { $unwind: '$user' },
+      {
+        $project: {
+          _id: 1,
+          amount: 1,
+          currency: 1,
+          startDate: 1,
+          endDate: 1,
+          paymentDate: 1,
+          transactionId: 1,
+          paymentMethod: 1,
+          createdAt: 1,
+          username: '$user.username',
+          email: '$user.email'
+        }
+      },
+      { $sort: { createdAt: -1 } } // newest first
+    ]
+    const subscriptionsThisMonth = await subscriptionService.getAggregate(subscriptionsThisMonthAggregate)
+
+    const activeSubscriptionsAggregate = [
+      {
+        $match: {
+          endDate: { $gte: now },
+          status: 1
+        }
+      },
+      {
+        $lookup: {
+          from: 'authentications',
+          localField: 'authId',
+          foreignField: '_id',
+          as: 'user'
+        }
+      },
+      { $unwind: '$user' },
+      {
+        $project: {
+          _id: 1,
+          amount: 1,
+          currency:1,
+          startDate: 1,
+          endDate: 1,
+          username: '$user.username',
+          email: '$user.email',
+          daysLeft: {
+            $round: [{ $divide: [{ $subtract: ['$endDate', now] }, 1000 * 60 * 60 * 24] }]
+          }
+        }
+      },
+      { $sort: { endDate: 1 } } // soonest to expire first
+    ]
+    const activeSubscriptions = await subscriptionService.getAggregate(activeSubscriptionsAggregate)
+
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() - now.getDay()); // Sunday start; adjust if Monday
+    weekStart.setHours(0,0,0,0);
+
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const revenueSummaryAggregate = [
+      {
+        $match: {
+          status: 1,
+          createdAt: { $gte: yearStart } // optimization: only this year+
+        }
+      },
+      {
+        $facet: {
+          today: [
+            { $match: { createdAt: { $gte: todayStart } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ],
+          thisWeek: [
+            { $match: { createdAt: { $gte: weekStart } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ],
+          thisMonth: [
+            { $match: { createdAt: { $gte: monthStart } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ],
+          lastMonth: [
+            { $match: { createdAt: { $gte: lastMonthStart, $lte: lastMonthEnd } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ],
+          thisYear: [
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ]
+        }
+      },
+      {
+        $project: {
+          today: { $ifNull: [{ $arrayElemAt: ['$today.total', 0] }, 0] },
+          thisWeek: { $ifNull: [{ $arrayElemAt: ['$thisWeek.total', 0] }, 0] },
+          thisMonth: { $ifNull: [{ $arrayElemAt: ['$thisMonth.total', 0] }, 0] },
+          lastMonth: { $ifNull: [{ $arrayElemAt: ['$lastMonth.total', 0] }, 0] },
+          thisYear: { $ifNull: [{ $arrayElemAt: ['$thisYear.total', 0] }, 0] }
+        }
+      }
+    ]
+    const revenueSummary = await subscriptionService.getAggregate(revenueSummaryAggregate).then(results => results[0] || { today:0, thisWeek:0, thisMonth:0, lastMonth:0, thisYear:0 });
+
+    const monthlyRevenueThisYearAggregate = [
+      {
+        $match: {
+          status: 1,
+          createdAt: { $gte: yearStart }
+        }
+      },
+      {
+        $group: {
+          _id: { $month: '$createdAt' },
+          totalAmount: { $sum: '$amount' }
+        }
+      },
+      {
+        $project: {
+          month: '$_id',
+          totalAmount: 1,
+          _id: 0
+        }
+      },
+      { $sort: { month: 1 } }
+    ]
+    const monthlyRevenueThisYear = await subscriptionService.getAggregate(monthlyRevenueThisYearAggregate)
+    const weeklyRevenueLastAndThisMonth = await subscriptionService.getWeeklyRevenueLastAndThisMonth()
+    
+
+    res.json({status:true, data:{subscriptionsThisMonth, activeSubscriptions, revenueSummary,monthlyRevenueThisYear, weeklyRevenueLastAndThisMonth}})
+  }
+  catch(err){
+    logger.error(`Error in fetching subscriptions: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching subscriptions: ${err}`})
+  }
+}
+
+    
+export const getEmailContacts = async(req: Request, res: Response)=>{
+  try{
+
+    const authService = new AuthService();
+    const getUserAggregate = [
+  {
+    $lookup: {
+      from: "user_details",
+      localField: "_id",
+      foreignField: "authId",
+      as: "details"
+    }
+  },
+
+  {
+    $unwind: {
+      path: "$details",
+      preserveNullAndEmptyArrays: true
+    }
+  },
+
+  {
+    $project: {
+      email: 1,
+      name: {
+        $let: {
+          vars: {
+            trimmedName: {
+              $trim: {
+                input: {
+                  $concat: [
+                    { $ifNull: ["$details.firstName", ""] },
+                    " ",
+                    { $ifNull: ["$details.lastName", ""] }
+                  ]
+                }
+              }
+            }
+          },
+          in: {
+            $cond: [
+              { $eq: ["$$trimmedName", ""] },
+              "$username",
+              "$$trimmedName"
+            ]
+          }
+        }
+      }
+    }
+  }
+
+  // Optional final cleanup
+  // { $match: { email: { $exists: true } } },
+  // { $sort: { name: 1 } }
+];
+    const getContacts = await authService.getAggregate(getUserAggregate)
+    return res.json({status:true,data:getContacts})
+  }
+  catch(err){
+    logger.error(`Error in fetching email contact: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching email contact: ${err}`})
+  }
+}
+
+export const getEmailStatistics = async(req: Request, res: Response)=>{
+  try{
+    const broadcastService = new BroadcastService()
+    let broadcastStatistics = await broadcastService.getBroadcastStatistics();
+    if(broadcastStatistics.length !== 0){
+      broadcastStatistics = broadcastStatistics[0]
+      broadcastStatistics = fillMissingStats(broadcastStatistics);
+      return res.json({status:true,data:broadcastStatistics})      
+    }
+    res.json({status:false,message:"There are not email broadcast"})
+  }
+  catch(err){
+    logger.error(`Error in fetching email statistics: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching email statistics: ${err}`})
+  }
+}
+
+
+
+export const queueEmailBatch = async (req: Request, res: Response) => {
+  try {
+    const { subject, body, medium, from, provider, type, recipients, title } = req.body;
+    console.log("Queueing email batch:", { subject, body, medium, from, provider, type, recipients, title });
+    if (!recipients?.length) {
+      return res.status(400).json({status:false,message:'No recipients provided' });
+    }
+    if(subject == ""){
+      return res.status(400).json({status:false,message:'No subject provided' });
+    }
+    if(body == ""){
+      return res.status(400).json({status:false,message:'No body provided' });
+    }
+    if(from == ""){
+      return res.status(400).json({status:false,message:'No from provided' });
+    }
+    if(provider == 0){
+      return res.status(400).json({status:false,message:'No provider provided' });
+    }
+    if(type == 0){
+      return res.status(400).json({status:false,message:'No type provided' });
+    }
+
+    const batchId = crypto.randomUUID();
+
+    // 1. Save to DB 
+    const authId = req.auth?._id
+    const dispatcher = new mongoose.Types.ObjectId(authId)
+    const broadcastService = new BroadcastService()
+    const createBroadcast = await broadcastService.createBroadcast({ subject, body, medium, from, provider, type, dispatcher })
+
+    // 2. Publish to RabbitMQ (your producer logic)
+    const job = {
+      batchId,
+      from,
+      subject,
+      title:title || "New Mail",
+      body,
+      provider,
+      broadcastId:createBroadcast.id,
+      recipients,
+      total: recipients.length,
+      timestamp: new Date().toISOString(),
+    };
+    // console.log(job)
+
+    // Publishing to the rabbitMQ Queue
+    await publishToQueue('email_jobs', job);
+
+    // 3. Tell frontend: job queued, you can now listen for updates
+    res.json({
+      status: true,
+      message: 'Email batch queued for processing',
+      data:batchId,
+    });
+
+  } catch (err) {
+    console.error('Queue email error:', err);
+    res.status(500).json({ error: 'Failed to queue emails' });
+  }
+};
+
+// ─── Called by Python worker via RabbitMQ progress messages ────
+// This would normally live in a separate file: src/consumers/progress.consumer.ts
+export async function handleEmailProgressMessage(msg: any) {
+  const io = getSocketIO();
+  const { batchId, email, name, authId, status, timestamp, broadcastId } = msg;
+  const createValues: any = { broadcastId, contact: email, status } ;
+  if(authId){
+    createValues.authId = authId
+  }
+  const broadcastRecipientService = new BroadcastRecipientService()
+  await broadcastRecipientService.createBroadcastRecipient(createValues)
+
+  // console.log("Dispatching this to web: ",msg)
+  io.emit("email_update", {
+    batchId, 
+    email,
+    name,
+    status,           // "sent", "failed", "delivered", etc.
+    timestamp, 
+  });
+}
 
 export const UsersPageInfo = async(req: Request, res: Response)=>{
   try{
     const authService = new AuthService();
-    const getUserAggregate = [
+    // Only the numbers: the accounts themselves are loaded a page at a time by `UsersList`
+    const counts = await authService.roleCounts();
+
+    const subscriptionService = new SubscriptionService();
+    const activeSubscriptionCount = await subscriptionService.activeSubscriptionCount()
+
+
+    // Current time reference
+    const now = new Date();
+
+    // Start of periods
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() - now.getDay()); // Sunday as week start
+    weekStart.setHours(0, 0, 0, 0);
+
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+
+    // ────────────────────────────────────────────────────────────────
+    // 1. New users summary (today / week / month / last month / year)
+    // ────────────────────────────────────────────────────────────────
+    const newUsersSummaryAggregate = [
+      {
+        $match: {
+          // Optional: only count real users (exclude bots, deleted, etc.)
+          // role: { $nin: ["bot"] },
+          createdAt: { $gte: yearStart } // optimization: limit to this year
+        }
+      },
+      {
+        $facet: {
+          today: [
+            { $match: { createdAt: { $gte: todayStart } } },
+            { $count: "count" }
+          ],
+          thisWeek: [
+            { $match: { createdAt: { $gte: weekStart } } },
+            { $count: "count" }
+          ],
+          thisMonth: [
+            { $match: { createdAt: { $gte: monthStart } } },
+            { $count: "count" }
+          ],
+          lastMonth: [
+            { $match: { createdAt: { $gte: lastMonthStart, $lte: lastMonthEnd } } },
+            { $count: "count" }
+          ],
+          thisYear: [
+            { $count: "count" }
+          ]
+        }
+      },
       {
         $project: {
-          password: 0,   // exclude password
-          JWT:0
+          today:      { $ifNull: [{ $arrayElemAt: ["$today.count", 0] }, 0] },
+          thisWeek:   { $ifNull: [{ $arrayElemAt: ["$thisWeek.count", 0] }, 0] },
+          thisMonth:  { $ifNull: [{ $arrayElemAt: ["$thisMonth.count", 0] }, 0] },
+          lastMonth:  { $ifNull: [{ $arrayElemAt: ["$lastMonth.count", 0] }, 0] },
+          thisYear:   { $ifNull: [{ $arrayElemAt: ["$thisYear.count", 0] }, 0] }
         }
       }
-    ]
-    const getAuthentications = await authService.getAggregate(getUserAggregate)
-    const users = getAuthentications.filter(auth => auth.role === "user");
-    const affiliates = getAuthentications.filter(auth => auth.role === "affiliate");  
-    res.json({status:true, data:{users, affiliates, activeSubscriptionCount:0}})
+    ];
+
+    const newUsersSummary = await authService.getAggregate(newUsersSummaryAggregate)
+      .then(results => results[0] || {
+        today: 0,
+        thisWeek: 0,
+        thisMonth: 0,
+        lastMonth: 0,
+        thisYear: 0
+      });
+
+    // ────────────────────────────────────────────────────────────────
+    // 2. Monthly new users this year (for chart)
+    // ────────────────────────────────────────────────────────────────
+    const monthlyNewUsersThisYearAggregate = [
+      {
+        $match: {
+          createdAt: { $gte: yearStart }
+        }
+      },
+      {
+        $group: {
+          _id: { $month: "$createdAt" },
+          count: { $sum: 1 }
+        }
+      },
+      {
+        $project: {
+          month: "$_id",
+          count: 1,
+          _id: 0
+        }
+      },
+      { $sort: { month: 1 } }
+    ];
+
+    const monthlyNewUsersThisYear = await authService.getAggregate(monthlyNewUsersThisYearAggregate);
+
+    const weeklyNewUsersLastAndThisMonth = await authService.getWeeklyNewUsersLastAndThisMonth()
+    res.json({status:true, data:{counts, activeSubscriptionCount, newUsersSummary,monthlyNewUsersThisYear, weeklyNewUsersLastAndThisMonth}})
   }
   catch(err){
     logger.error(`Error in fetching users page info: ${err}`)
     res.status(500).send({status:false,message:`Error in fetching users page info: ${err}`})
   }
 }
+
+// One page of accounts, searched and sorted in the database
+export const UsersList = async(req: Request, res: Response)=>{
+  try{
+    const { role, page, limit, search, sortKey, sortDir } = req.query
+    const authService = new AuthService();
+    const data = await authService.usersPage({
+      role: String(role ?? 'user'),
+      page: Number(page),
+      limit: Number(limit),
+      search: String(search ?? ''),
+      sortKey: String(sortKey ?? ''),
+      sortDir: String(sortDir ?? ''),
+    })
+    res.json({status:true, data})
+  }
+  catch(err){
+    logger.error(`Error in fetching users list: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching users list: ${err}`})
+  }
+}
+
+// How many users come from each country
+export const UsersCountries = async(req: Request, res: Response)=>{
+  try{
+    const authService = new AuthService();
+    const countries = await authService.countryCounts(String(req.query.role ?? 'user'))
+    res.json({status:true, data:countries})
+  }
+  catch(err){
+    logger.error(`Error in fetching users by country: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching users by country: ${err}`})
+  }
+}
+
+// ---- Administrators (root only) ----
+// The route only checks that the caller is some kind of admin, so every handler checks for root itself.
+const asRoot = async (req: Request, res: Response, work: (_caller: any, _service: AdministratorService) => Promise<unknown>) => {
+  try {
+    const caller: any = (req as any).auth;
+    if (caller?.role !== 'root') {
+      return res.status(403).json({ status: false, message: 'Only the root account can manage administrators.' });
+    }
+    const data = await work(caller, new AdministratorService());
+    res.json({ status: true, data });
+  } catch (err: any) {
+    if (err instanceof AdministratorError) {
+      return res.status(err.statusCode).json({ status: false, message: err.message });
+    }
+    logger.error(`Error in administrators: ${err}`);
+    res.status(500).json({ status: false, message: `Error in administrators: ${err?.message ?? err}` });
+  }
+};
+
+export const AdministratorsList = (req: Request, res: Response) =>
+  asRoot(req, res, (caller, service) => service.list(caller));
+
+export const AdministratorsSearchUsers = (req: Request, res: Response) =>
+  asRoot(req, res, (_caller, service) => service.searchUsers(String(req.query.q ?? '')));
+
+export const AdministratorDetail = (req: Request, res: Response) =>
+  asRoot(req, res, (caller, service) => service.detail(caller, String(req.params.username)));
+
+export const AdministratorSetRole = (req: Request, res: Response) =>
+  asRoot(req, res, async (caller, service) => {
+    const result = await service.setRole(caller, String(req.body?.username ?? ''), String(req.body?.role ?? ''));
+    logger.info(`Role change by ${caller.username}: ${result.username} ${result.from} -> ${result.role}`);
+    return result;
+  });
+
+// A number from a plain number, a numeric string or a decimal value ({$numberDecimal} / Decimal128)
+const toNumber = (value: any): number => {
+  if (typeof value === 'number') return value;
+  return Number(String(value?.$numberDecimal ?? value));
+};
+
+// Guaranteed profit of an arbitrage from its calculator values: the smallest payout minus everything staked
+const arbitrageProfit = (calculatorValues: any): number | null => {
+  if (!Array.isArray(calculatorValues) || calculatorValues.length < 2) return null;
+  const legs = calculatorValues.map((leg: any) => ({ odd: toNumber(leg?.odd), wager: toNumber(leg?.wager) }));
+  if (legs.some((leg) => !Number.isFinite(leg.odd) || !Number.isFinite(leg.wager))) return null;
+  const staked = legs.reduce((sum, leg) => sum + leg.wager, 0);
+  const payout = Math.min(...legs.map((leg) => leg.odd * leg.wager));
+  return payout - staked;
+};
+
+// The numbers on the user page, worked out from the user's saved bets and subscriptions
+const userStats = (auth: any) => {
+  const now = new Date();
+  const bets: any[] = (Array.isArray(auth.bets) ? auth.bets : []).filter((bet: any) => bet.status !== -1);
+  const arbitrageBets = bets.filter((bet) => bet.betType === 'arbitrage');
+  const profits = arbitrageBets.map((bet) => arbitrageProfit(bet.calculatorValues)).filter((p): p is number => p !== null);
+
+  const subscriptions: any[] = Array.isArray(auth.subscriptions) ? auth.subscriptions : [];
+  const approved = subscriptions.filter((sub) => sub.status === 1);
+  const activeNow = approved
+    .filter((sub) => new Date(sub.startDate) <= now && new Date(sub.endDate) >= now)
+    .sort((a, b) => new Date(b.endDate).getTime() - new Date(a.endDate).getTime())[0];
+
+  return {
+    totalBets: bets.length,
+    arbitrageBets: arbitrageBets.length,
+    arbitrageProfit: Math.round(profits.reduce((sum, p) => sum + p, 0) * 100) / 100,
+    arbitrageProfitBets: profits.length, // bets the profit could be worked out for
+    totalSubscriptions: approved.length,
+    activeSubscription: activeNow
+      ? {
+          planName: activeNow.planName ?? null,
+          endDate: activeNow.endDate,
+          daysLeft: Math.max(0, Math.ceil((new Date(activeNow.endDate).getTime() - now.getTime()) / 86400000)),
+        }
+      : null,
+  };
+};
 
 export const UserPageInfo = async(req: Request, res: Response)=>{
   try{
@@ -369,10 +1067,17 @@ export const UserPageInfo = async(req: Request, res: Response)=>{
       }
     },
     {
+      // the user's subscriptions, each with the name of its plan
       $lookup: {
-        from: "subscriptions", 
-        localField: "_id",
-        foreignField: "authId",
+        from: "subscriptions",
+        let: { authId: "$_id" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$authId", "$$authId"] } } },
+          { $sort: { startDate: -1 } },
+          { $lookup: { from: "plans", localField: "planId", foreignField: "_id", as: "plan" } },
+          { $addFields: { planName: { $arrayElemAt: ["$plan.name", 0] } } },
+          { $project: { plan: 0 } }
+        ],
         as: "subscriptions"
       }
     },
@@ -403,8 +1108,8 @@ export const UserPageInfo = async(req: Request, res: Response)=>{
       res.json({status:false, message:`${username} matched ${getAuthentications.length} users`})
       return true
     }
-    const auth = getAuthentications[0];
-    res.json({status:true, data:{...auth}})
+    const auth: any = getAuthentications[0];
+    res.json({status:true, data:{...auth, stats: userStats(auth)}})
   }
   catch(err){
     logger.error(`Error in fetching user page info: ${err}`)

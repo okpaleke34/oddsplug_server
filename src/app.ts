@@ -15,7 +15,9 @@ import authRoutes from './routes/auth.route';
 import botRoutes from './routes/bot.route';
 import logRoutes from './routes/log.route';
 
-import { Server as SocketIOServer} from 'socket.io';
+// import { Server as SocketIOServer} from 'socket.io';
+import { initSocket } from './utils/socket';
+import { startEmailProgressListener, startGlobalNotificationListener } from './consumers/progress.consumer';
 import http from 'http';
 import 'dotenv/config';
 import ArbitrageService from './services/arbitrage.service';
@@ -28,7 +30,7 @@ import logger from './utils/logger';
 const port = process.env.PORT || 3400
 const app = express()
 const server = http.createServer(app);
-const origin = "*";
+const CORS_ORIGIN = "*";
 app.use(express.json());
 // Middleware to get client's IP address
 app.use(requestIp.mw());
@@ -41,13 +43,13 @@ app.use(requestIp.mw());
 const oddsplugDomain = /\.?oddsplug\.com$/;  // matches oddsplug.com and all subdomains
 
 app.use(cors({
-  origin: function (_origin, callback) {
+  origin: function (origin, callback) {
     // allow requests with no origin (mobile apps, server-to-server, curl)
-    if (!_origin) return callback(null, true);
+    if (!origin) return callback(null, true);
 
     let hostname;
     try {
-      hostname = new URL(_origin).hostname;
+      hostname = new URL(origin).hostname;
     } catch (err) {
       return callback(new Error('Invalid Origin'), false);
     }
@@ -79,18 +81,42 @@ app.use(bodyParser.json())
 app.use(bodyParser.urlencoded({extended:true}));
 app.use(cookieParser());
 
+// ─── Socket.IO Initialization ──────────────────────────
+const io = initSocket(server, CORS_ORIGIN);
+
 // Socket Initialization
-const io = new SocketIOServer(server, {
-    cors: {
-      origin,
-    },
-  });
+// const io = new SocketIOServer(server, {
+//   cors: {
+//     origin:CORS_ORIGIN,
+//   },
+// });
+
 app.use((req,res,next)=>{
-    app.locals.url = req.url;
-    // Store the io object in res.locals
-    res.locals.socket_io = io
-    next();
+  app.locals.url = req.url;
+  // Store the io object in res.locals
+  res.locals.socket_io = io
+  next();
 })
+
+
+// Global engine-level protection (Socket.IO v4+)
+io.engine.on('connection_error', (err) => {
+  // ECONNRESET is extremely common & harmless in dev
+  if (err.code === 'ECONNRESET' || err.code === 'EPIPE') {
+    return;
+  }
+  logger.error(`Engine connection_error: ${err}`)
+});
+if (process.env.NODE_ENV !== 'production') {
+  process.on('uncaughtException', (err: any) => {
+    if (err?.code === 'ECONNRESET' || err?.code === 'EPIPE') {
+    // swallow – extremely common with websockets in dev
+      return;
+    }
+    logger.error(`Uncaught Exception (dev mode):${err}`)
+    process.exit(1);
+  });
+}
 
 
 // Update Arbitrage Status for arbitrage that has their last updated status 10 minutes ago
@@ -121,7 +147,6 @@ function updateArbitrageStatus(){
 //     updateArbitrageStatus()
 // })
 
-
 app.use('/v1/users/', userRoutes);
 app.use('/v1/admin/', adminRoutes);
 app.use('/v1/bet/', betRoutes);
@@ -141,14 +166,18 @@ app.use('/assets', express.static(path.join(__dirname, '../assets')));
 // app.use('/assets', express.static(ASSETS_PATH));
 
 
+// io.on('connection', (socket) => {
+//   console.log(`[socket] new connection → ${socket.id}`);
+// });
+
 // Basic route for monitoring the server status, uptime, and health
 app.get('/', (req, res) => {
-    res.send('Welcome to Oddsplug API Server 🏆📊⚽');
+  res.send('Welcome to Oddsplug API Server 🏆📊⚽');
 });
 
 // 404 Error Handler
 app.use((req, res, next) => {
-    res.status(404).json({status:"error", message:"Not found"});
+  res.status(404).json({status:"error", message:"Not found"});
 });
 
 // app.listen(port, (err) => {
@@ -163,7 +192,20 @@ app.use((req, res, next) => {
 
 // app.listen(port, () => {
 server.listen(port,()=>{
-    console.log(`listening to port ${port}`);
+  console.log(`listening to port ${port}`);
 })
 
+
+
+// ─── Start listening for RabbitMQ progress messages ──────────
+// This should run AFTER the server (and socket) is listening
+startEmailProgressListener().catch((err) => {
+  console.error('Failed to start RabbitMQ email progress listener:', err);
+  // Optional: process.exit(1);  // if you want to crash on failure
+});
+
+startGlobalNotificationListener().catch((err) => {
+  console.error('Failed to start RabbitMQ global notification listener:', err);
+  // Optional: process.exit(1);  // if you want to crash on failure
+});
 export default app;

@@ -12,8 +12,21 @@ export interface IAuthentication extends Document {
   isOAuth?: boolean;
   JWT?: string;
   devices?: IDevice[];
+  telegramChatId?: string;
+  verificationsArchive?: IVerification[];
+  verifications?: IVerification[];
   referral:{myReferralCode:string, referralCode:string | null, affiliateUsed:string | null, referralSource:string | null} | null,
   role: 'user' | 'affiliate' | 'bot' | 'support' | 'admin' | 'super_admin' | 'root';
+}
+
+type IVerification = {
+ type: string;//email, mobile, telegram, whatsapp
+ value:string;
+ verifiedOn:boolean | number | Date; //false if not verified | the verification number if it is in the process of verification | the date verified
+ // Email verification only: how the last verification emails went
+ sentAt?: Date; // when the last email was queued
+ sends?: Date[]; // emails queued in the last 24 hours that were not reported as failed (limits how many can be sent)
+ delivery?: 'queued' | 'delivered' | 'failed'; // what the email worker reported about the last email
 }
 
 type IDevice = {
@@ -40,12 +53,15 @@ type INotificationSubscription = {
 }
 
 const authenticationSchema: Schema = new Schema({
-  email: { type: String, required: false, unique: false },
+  email: { type: String, required: false, unique: true },
   dialingCode: { type: String, required: false },
-  username: { type: String, required: false },
+  username: { type: String, required: false, unique: true },
   mobile: { type: String, required: false },
   password: { type: String, required: false },
   devices: { type: Object, required: false },
+  telegramChatId: { type: String, required: false, default:"" },
+  verificationsArchive: { type: Object, required: false, default:[], comment:"telegram id, mobile number, email Ids that have changed" },
+  verifications: { type: Object, required: false, default:[], comment:"verification status of current ids" },
   Oauth: { type: Object, required: false, comment: "Extra data about the student from third party OAuth {name,email,image,service:'google,facebook,github'}"},
   isOAuth: { type: Boolean, required: false, default:false, comment: "if user is authenticated via third party OAuth"},
   JWT: { type: String, required: false, comment: "JWT token stored in the browser, this makes it one device login at a time."},

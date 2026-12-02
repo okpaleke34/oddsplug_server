@@ -1,19 +1,128 @@
-import { useragent } from 'express-useragent';
 import jwt from "jsonwebtoken";
+import { randomInt } from "crypto";
 // import { auth } from '@/auth';
 import { Request, Response } from 'express';
 import AuthService from '../services/authentication.service';
 import fs from "fs"
-import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers,ourSports,randomInt, sendMail } from '../utils/helpers';
+import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers,ourSports, sendMail, sendTelegramAlert, generateUsernameVariations, getIpInfo, upsertVerification, createToken } from '../utils/helpers';
 import bcrypt from 'bcryptjs';
 import UserDetailService from "../services/user-detail.service";
 import logger from '../utils/logger';
-import { INotificationSubscription } from "../utils/types.d";
+import { INotificationSubscription, IUserToken } from "../utils/types.d";
 import { AuthRequest } from '../types/express.d';
 import { IAuthentication } from '../infrastructure/mongodb/models/authentication.model';
 import UserSettingService from '../services/user-setting.service';
 import mongoose from 'mongoose';
 import config from '../utils/config';
+import { publishToQueue } from "../consumers/progress.consumer";
+import BroadcastService from "../services/broadcast.service";
+import { getSocketIO } from "../utils/socket";
+import BroadcastRecipientService from "../services/broadcast-recipient.service";
+import SubscriptionService from "../services/subscription.service";
+
+/**
+ * Run one step of a registration after the account was created. A step that fails is logged
+ * with what it was doing, and never stops the registration or removes the account.
+ * `tries` > 1 repeats a step that failed (only for steps that are safe to repeat).
+ * Returns what the step returned, or null when it failed.
+ */
+const attempt = async <T>(what: string, step: () => Promise<T>, tries = 1): Promise<T | null> => {
+  for (let tryNumber = 1; tryNumber <= tries; tryNumber++) {
+    try {
+      const result = await step();
+      return result ?? null;
+    } catch (error: any) {
+      logger.error(`Registration: failed to ${what} (try ${tryNumber} of ${tries}): ${error?.message ?? error}`);
+    }
+  }
+  return null;
+};
+
+export const retrying = async () =>{
+
+  // const io = getSocketIO();
+  // const status = 1
+  // const alertType = status?"success":"error"
+  // io.emit("global_notification", {status, message:"Hello", timestamp:6321, alertType, email:"oddsplughq@gmail.com", authId:"688e6ae87a2c1456c832dc0d" });
+  // return
+  const authService = new AuthService();
+
+  // const checkVerification = await authService.getAuthentication({_id:"688e6ae87a2c1456c832dc0d"})
+  // console.log(checkVerification)
+
+
+  // const checkVerification = await authService.isEmailVerified("oddsplughq@gmail.com")
+  // console.log(checkVerification)
+  return
+  const allAuths = await authService.getAllAuthentication();
+
+
+    const delayMs = 60_000;
+
+    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    console.log(allAuths.length)
+    // await delay(delayMs*20);
+
+    let count = 0;
+
+    for (const auth of allAuths) {
+      count++;
+
+      // console.log(auth.username, auth.devices?.length);
+      // let myDevices = auth?.devices as any[]
+      // let newDevices:any[] = []
+      // for(const myDevice  of myDevices){
+      //   if(myDevice.location == "Nigeria"){
+      //     const ip_ = myDevice?.ip
+      //     let ip = ip_.split(',')[0].trim();
+      //     if (ip.startsWith('::ffff:') && ip.length > 7) {
+      //       ip = ip.substring(7);
+      //     }
+      //     console.log(`-- ${ip_} -> ${ip}`)
+      //     const IpInfo = await getIpInfo(ip)
+      //     let location = "anonymous"
+      //     if(IpInfo){
+      //       location = `${IpInfo.city}, ${IpInfo.country}`
+      //     }
+
+      //     myDevice.location = location
+      //     // console.error(myDevice)
+      //     newDevices.push(myDevice)
+          
+      //     if (count % 40 === 0) {
+      //       console.log("Batch of 45 finished → waiting 1 minute...");
+      //       await delay(delayMs);
+      //       console.log("1 minute passed → continuing...");
+      //     }
+      //   }
+      //   else{
+      //     console.log("Device not in nigeria", myDevice)
+      //     newDevices.push(myDevice)
+      //   }
+
+      // }
+
+      // save to DB
+      // const updated = await authService.updateAuthentication({email:auth.email},{devices:newDevices})
+      // const updated = await authService.updateAuthentication({email:auth.email},{verifications:[{type:"email", value:auth.email || "",verifiedOn:false}]})
+      const updated = await authService.updateAuthentication({email:auth.email},{telegramChatId:"",verificationsArchive:[]})
+      if(!updated){
+        console.log(`===== ERROR in updating ${auth.username}`)
+      }
+      
+
+      
+    }
+
+    console.log("All done!");
+    console.log(allAuths.length)
+}
+
+
+
+
+
+
 
 export const register = async (req: Request, res: Response) => {
   const { email, password } = req.body;
@@ -28,40 +137,96 @@ export const register = async (req: Request, res: Response) => {
       return;
     }
 
+    // Generate username from email address
+    const usernameBase = email.split('@')[0];
+    let i = 0;
+    let username = ""
+    const suggestedUsernames = generateUsernameVariations(usernameBase)
+    while (username == "" || i < suggestedUsernames.length) {
+      // check if username already exist
+      username = suggestedUsernames[i]
+      const checkUsername = await authService.getAuthentication({ username });
+      if (checkUsername.length == 0 && username.length > 0) {
+        // found it break the loop
+        break
+      }      
+      i++;
+    }
+    
+    const { userAgent, IpInfo } = await createUserAgent(req);
+    const timezone = IpInfo?.timezone
+    // const { country, city, zip: postalCode, regionName: state, timezone } = IpInfo ?? {};
+    // const address = {
+    //   address: "",
+    //   apartment: "",
+    //   city: city || "",
+    //   postalCode: postalCode || "",
+    //   state: state || "",
+    //   country: country || "",
+    // }
+
+    
     // Create a new user using the email and hashed password
-    const username = email.split('@')[0]+Math.floor(Math.random()*100000);//Generate a random username
-    const userAgent = createUserAgent(req)
-    const auth = await authService.createAuthentication({ email, password:hashedPassword,role:"user", username,devices:[userAgent] });
-    const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string }
-    const accessToken = generateAccessToken(user);
-    const refreshToken = generateRefreshToken(user);
-    // console.log({auth})
-    // console.log({user})
-    // Update the JWT in the database
-    const updateAuth = await authService.updateAuthentication({email}, {JWT:refreshToken});
-    if(!updateAuth){
-      res.status(400).json({status:false, message: "Failed to update JWT" });
-      return;
-    }
+    const auth = await authService.createAuthentication({ email: email.trim(), password:hashedPassword,role:"user", username: username.trim(),devices:[userAgent],telegramChatId:"",verificationsArchive:[],verifications:[{type:"email", value:email || "",verifiedOn:false}] });
+    const status = {needsVerification:"email", activeSubscriptions:[]} //{sub:"welcome",expire:""} TODO: Set this to 7 days from the registration time
+    const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string, status }
 
-    // Create a user account
-    const userDetailService = new UserDetailService();
-
+    // ------------------------------------------------------------------------------------
+    // From here on the account EXISTS and is never removed, whatever fails below. Every step
+    // logs its own error (`attempt`) and the registration carries on with the next one.
+    // ------------------------------------------------------------------------------------
     const authId = new mongoose.Types.ObjectId(auth._id as string);
-    const userAccount = await userDetailService.createUserDetail({authId});
-    if(!userAccount){
-      res.status(400).json({status:false, message: "Failed to create user account" });
-      return;
-    }
-    // Create user settings
+    const who = `${auth.username} (${authId})`;
+
+    // 1. The user details and settings come first, right after the account, so an account
+    //    is not left without them by a later failure (e.g. the message queue being down)
+    const userDetailService = new UserDetailService();
+    const userAccount = await attempt(`create the user details of ${who}`, () => userDetailService.createUserDetail({authId}), 2); //, address
+    if(!userAccount) logger.error(`Registration: ${who} has no user details, they must be created by hand`);
+
     const bookmakers = ourBookmakers.map(b => b.name)
     const sports = ourSports.map(s => s.name)
     const userSettingService = new UserSettingService()
-    const userSettingAccount = await userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:"Africa/Lagos",oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]});
-    if(!userSettingAccount){
-      res.status(400).json({status:false, message: "Failed to create user settings" });
-      return;
-    }
+    const userSettingAccount = await attempt(`create the user settings of ${who}`, () => userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:timezone || "Africa/Lagos",oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]}), 2);
+    if(!userSettingAccount) logger.error(`Registration: ${who} has no user settings, they must be created by hand`);
+
+    // Access token is sent as a header with any request that needs authentication, it is not visible in the request. irt expires every 15 minutes so it is set and refreshed every time
+    const accessToken = generateAccessToken(user);
+    // Refresh token is stored in JWT field in the authentications collection. It does not have expiration date
+    const refreshToken = generateRefreshToken(user);
+    // Update the JWT in the database
+    const updateAuth = await attempt(`save the refresh token of ${who}`, () => authService.updateAuthentication({email}, {JWT:refreshToken}), 2);
+    if(!updateAuth) logger.error(`Registration: the refresh token of ${who} was not saved, they will have to log in again`);
+
+    // 2. Telegram alert, before the welcome email
+    const alert = `🆕 User 🙇🏽‍♂️\n${username} registered at ${userAgent?.location} with ${userAgent?.model} ${userAgent?.type} and ${userAgent?.browser}`
+    await attempt(`send the Telegram alert for ${who}`, () => sendTelegramAlert(alert))
+
+    // 3. Welcome email
+    await attempt(`queue the welcome email of ${who}`, async () => {
+      const broadcastService = new BroadcastService()
+      const registerEmailBroadcast = await broadcastService.getBroadcastById("699da19a17c3c39481ce7935")
+      if(registerEmailBroadcast){
+        const {from, subject, body, provider} = registerEmailBroadcast
+        const recipients = [{email:auth.email,name:auth.username,authId:auth.id}]
+
+        const job = {
+          batchId:"new-account-email",
+          from,
+          subject,
+          title:"Welcome to Oddsplug",
+          body,
+          provider,
+          broadcastId:registerEmailBroadcast.id,
+          recipients,
+          total: recipients.length,
+          timestamp: new Date().toISOString(),
+        };
+
+        // Publishing to the rabbitMQ Queue
+        await publishToQueue('email_jobs', job);
+      }
+    })
 
     const newUser = {...user} as any
     newUser.authId = newUser.id
@@ -97,11 +262,17 @@ export const login = async (req: Request, res: Response) => {
     }
     try {
       if (await bcrypt.compare(password, auth.password as string)) {
-        const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string }
+        const isEmailVerified = await authService.isEmailVerified(auth.email || "", auth.verifications)
+        const needsVerification = isEmailVerified ? false : "email";
+        const authId = new mongoose.Types.ObjectId(auth.id as string);
+        const subscriptionService = new SubscriptionService()
+        const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+        const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+        const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string, status }
         const accessToken = generateAccessToken(user);
-        const refreshToken = generateRefreshToken(user);
+        const refreshToken = generateRefreshToken(user); 
         // Check for devices
-        const userAgent = createUserAgent(req)
+        const { userAgent, IpInfo } = await createUserAgent(req);
         if ('devices' in auth) {
           let updated = false
           const devices = auth.devices?.map(device=>{
@@ -178,7 +349,13 @@ export const SSHRoot = async (req: Request, res: Response) => {
           res.status(400).json({status:false, message: "This user does not exist" });
           return
         }
-        const user = {id: userAuth._id as string, email: userAuth.email as string, role: userAuth.role, username: userAuth.username, sec: userAuth.password as string }
+        const isEmailVerified = await authService.isEmailVerified(auth.email || "", auth.verifications)
+        const needsVerification = isEmailVerified ? false : "email";
+        const authId = new mongoose.Types.ObjectId(auth.id as string);
+        const subscriptionService = new SubscriptionService()
+        const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+        const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+        const user = {id: userAuth._id as string, email: userAuth.email as string, role: userAuth.role, username: userAuth.username, sec: userAuth.password as string, status  }
         const accessToken = generateAccessToken(user);
         const refreshToken = generateRefreshToken(user);
         const newUser = {...user} as any
@@ -214,20 +391,45 @@ const resetPasswordFunction = async (auth: IAuthentication, res: Response) => {
     const authService = new AuthService();
     const updateAuth = await authService.updateAuthentication({_id:auth._id}, {password:hashedPassword});
     if(updateAuth){
-      const subject = "Oddsplug: Password Reset"
-      const message = `Your password has been reset to: ${newPassword}<br/>Thanks`
-      let contents = fs.readFileSync('./assets/mail.html').toString()
-      contents = contents.replace(/{{PAGE_TITLE}}/gi,"Password Reset")
-      contents = contents.replace(/{{MAIL_SUBJECT}}/gi,"Password Reset")
-      contents = contents.replace(/{{MAIL_GREETINGS}}/gi,`Hello ${auth.username},`)
+      // const subject = "Oddsplug: Password Reset"
+      // const message = `Your password has been reset to: ${newPassword}<br/>Thanks`
+      // let contents = fs.readFileSync('./assets/mail.html').toString()
+      // contents = contents.replace(/{{PAGE_TITLE}}/gi,"Password Reset")
+      // contents = contents.replace(/{{MAIL_SUBJECT}}/gi,"Password Reset")
+      // contents = contents.replace(/{{MAIL_GREETINGS}}/gi,`Hello ${auth.username},`)
       
-      const html = contents.replace(/{{MAIL_BODY}}/gi,message)
-      sendMail({subject,html,to:auth.email,callback:function(error, info){
-        if (error) {
-          logger.error(`Error resetting password: ${error}`);
-          res.json({status:false,message:'Password reset successful but mail not sent'})
-        }
-      }})
+      // const html = contents.replace(/{{MAIL_BODY}}/gi,message)
+      // sendMail({subject,html,to:auth.email,callback:function(error, info){
+      //   if (error) {
+      //     logger.error(`Error resetting password: ${error}`);
+      //     res.json({status:false,message:'Password reset successful but mail not sent'})
+      //   }
+      // }})
+
+      // Send reset password email
+      const broadcastService = new BroadcastService()
+      const resetPasswordEmailBroadcast = await broadcastService.getBroadcastById("699dba9fe2d1ceaa6334463c")
+      if(resetPasswordEmailBroadcast){
+        const {from, subject, body:emailBody, provider} = resetPasswordEmailBroadcast
+        const recipients = [{email:auth.email,name:auth.username,authId:auth.id}]
+        const body = emailBody.replace(/\{\{NEW_PASSWORD\}\}/g, newPassword);
+        
+        const job = {
+          batchId:"reset-password-email",
+          from,
+          subject,
+          title:"Password Reset",
+          body,
+          provider,
+          broadcastId:resetPasswordEmailBroadcast.id,
+          recipients,
+          total: recipients.length,
+          timestamp: new Date().toISOString(),
+        };
+    
+        // Publishing to the rabbitMQ Queue
+        await publishToQueue('email_jobs', job);
+      }
       res.json({status:true,message:'New password has been sent to your email address successfully'})
     }
     else{
@@ -266,7 +468,7 @@ export const resetPassword = async (req: Request, res: Response) => {
     res.json({status:false, message: error.message });
   }
 };
-
+  
 // Token refresh route
 export const refreshAccessToken = async (req: Request, res: Response) => {
   const refreshToken = req.cookies.refreshToken;
@@ -274,9 +476,48 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
   if (!refreshToken) return res.status(200).json({status:false, message: "No refresh token" });
   // console.log({refreshToken})
   // console.log(config.refreshToken)
-  jwt.verify(refreshToken, config.refreshToken, (err, user) => {
-    if (err) return res.status(200).json({status:false, message: "Invalid refresh token" });
+  jwt.verify(refreshToken, config.refreshToken, async (err, user:any) => {
+    if (err || !user) return res.status(200).json({status:false, message: "Invalid refresh token" });
     // TODO: Randomly check if the JWTtoken and password is the same in the database (check if the device is active, check if refreshToken is same)
+
+    const number = Math.floor(Math.random() * 5) + 1; //generate random 1-5
+
+    let needsVerification;
+    let activeSubscriptions;
+    if(user.status){
+      needsVerification = user.status.needsVerification
+      activeSubscriptions = user.status.activeSubscriptions
+    }
+    // Run the full check one out of five times, when the token has no status yet, and ALWAYS while the
+    // user still needs to verify (so the "verify your email" popup goes away as soon as they have)
+    if(number == 3 || needsVerification == undefined || activeSubscriptions == undefined || needsVerification){
+
+      const authService = new AuthService()
+      const auths = await authService.getAuthentication({ _id:user.id || ""});
+      if(auths.length != 0){
+
+        if(user.sec != auths[0].password){
+          return res.status(200).json({status:false, message: "User password changed, try again later" });
+        }
+        if(needsVerification != false){ //this is if it is "email" or "undefined"
+          // If the checkVerification is email it will check again if the email has been verified
+          const isEmailVerified = await authService.isEmailVerified(user.email || "", auths[0].verifications)
+          needsVerification = isEmailVerified ? false : "email";
+        }
+        // also check verification if the user finish subscribing
+        const subscriptionService = new SubscriptionService()
+
+        const authId = new mongoose.Types.ObjectId(user.id as string);
+        activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+      }
+      else{
+        return res.status(200).json({status:false, message: "User not found" });
+      }
+    }
+
+    const status = {needsVerification, activeSubscriptions:activeSubscriptions}
+    user.status = status
+
     delete user.iat
     const accessToken = generateAccessToken(user);
     user.authId = user.id
@@ -286,40 +527,238 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
   });
 };
 
-// ================= AUTHENTICATED ROUTES ================= 
-export const logout = async (req: AuthRequest, res: Response) => {
+
+
+// Opened from the link in the verification email. Always answers, whatever goes wrong.
+export const implementEmailVerification = async (req: AuthRequest, res: Response) => {
+  try {
+    const { token } = req.body;
+
+    let decoded: any;
     try {
-        const auth = req.auth
-        // Check for devices
-        const userAgent = createUserAgent(req)
-        if ('devices' in auth) {
-          let updated = false
-          const devices = auth.devices?.map(device=>{
-            // set the status of the device to 0
-            if(device.useragent == userAgent.useragent || device.ip == userAgent.ip){
-              device.status = 0
-              updated = true
-            }
-            return device
-          })
-          // update the devices or append new one
-          if(updated)
-            auth.devices = devices
-          else
-            auth.devices?.push(userAgent)
-        }
-        else{
-          auth.devices = [userAgent]
-        }
-        const authService = new AuthService();
-        const updateAuth = await authService.updateAuthentication({_id:auth.id}, {devices:auth.devices,JWT:""});
-        // console.log({updateAuth})
-        res.json({ status:true, message:"logged out successfully" });      
-    } 
-    catch(error:any) {
-      logger.error(`Error logging out: ${error}`)   
-      res.json({status:false, message: `Error logging in: ${error.message}`});
+      decoded = jwt.verify(String(token ?? ""), config.verificationToken);
+    } catch {
+      return res.json({ status:false, message: "This verification link is not valid or has expired. Ask for a new verification email from your account." });
     }
+    const ev = decoded?.emailVerification;
+    if(!ev?.auth || !ev?.email){
+      return res.json({ status:false, message: "This verification link is not valid. Ask for a new verification email from your account." });
+    }
+
+    const authService = new AuthService();
+    const auths = await authService.getAuthentication({_id:ev.auth });
+    if(auths.length !== 1){
+      return res.json({ status:false, message:"We could not find the account this link was sent for." });
+    }
+    const auth = auths[0]
+    if(auth.email !== ev.email){
+      return res.json({ status:false, message:"This link was sent to an email address that is no longer on your account. Ask for a new verification email." });
+    }
+
+    const entry = (auth.verifications ?? []).find(v => v.type === "email" && v.value === ev.email)
+    if(entry?.verifiedOn instanceof Date){
+      return res.json({ status:true, message:"Your email is already verified. You can close this page.", data:{verified:true} });
+    }
+    // Only the newest email counts: asking for another one makes the earlier links stop working
+    if(!entry || Number(entry.verifiedOn) !== Number(ev.code)){
+      return res.json({ status:false, message:"This link is out of date, a newer verification email was sent to you. Please use the link in the newest email." });
+    }
+
+    const {updatedVerifications} = upsertVerification(auth.verifications ?? [], {type: "email", value: ev.email, verifiedOn: new Date()})
+    const updateAuth = await authService.updateAuthentication({_id:auth._id as any},{verifications:updatedVerifications})
+    if(!updateAuth){
+      return res.json({ status:false, message:"We could not save your verification, please click the link in the email again." });
+    }
+    return res.json({ status:true, message:"Your email has been verified. You can go back to Oddsplug now.", data:{verified:true} });
+  }
+  catch(error:any) {
+    logger.error(`Error implementing email verification: ${error}`)
+    res.json({status:false, message: "Something went wrong while verifying your email. Please click the link again, or contact support if it keeps happening."});
+  }
+};
+
+// ================= AUTHENTICATED ROUTES ================= 
+
+// Email verification limits: one email per minute, and at most 5 a day. Emails that the worker reports
+// as failed do not count (see `recordVerificationDelivery`), so a bad delivery never locks a user out.
+const VERIFICATION_COOLDOWN_SECONDS = 60;
+const VERIFICATION_MAX_PER_DAY = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// When the user's emails in the last 24 hours were queued (oldest first)
+const recentVerificationSends = (entry: any): number[] =>
+  (Array.isArray(entry?.sends) ? entry.sends : [])
+    .map((sentAt: any) => new Date(sentAt).getTime())
+    .filter((time: number) => Number.isFinite(time) && Date.now() - time < DAY_MS)
+    .sort((a: number, b: number) => a - b);
+
+export const sendVerificationMessage = async (req: AuthRequest, res: Response) => {
+  try {
+
+    const {verificationType} = req.body
+    const auth = req.auth
+    // get the type of verification
+    if(verificationType == "email"){
+      const authService = new AuthService();
+      const email = auth.email as string
+      const current = (auth.verifications ?? []).find(v => v.type === "email" && v.value === email)
+      if(current?.verifiedOn instanceof Date){
+        return res.json({ status:true, message:"Your email is already verified.", data:{state:"verified"} });
+      }
+
+      // One email at a time...
+      const now = Date.now()
+      const sends = recentVerificationSends(current)
+      const waitSeconds = sends.length ? Math.ceil((sends[sends.length - 1] + VERIFICATION_COOLDOWN_SECONDS * 1000 - now) / 1000) : 0
+      if(waitSeconds > 0){
+        return res.json({ status:false, message:`An email was just sent. Please wait ${waitSeconds} second${waitSeconds === 1 ? "" : "s"} before asking for another one.`, data:{state:"cooldown", retryAfter:waitSeconds} });
+      }
+      // ...and a limited number a day
+      if(sends.length >= VERIFICATION_MAX_PER_DAY){
+        const retryAfter = Math.ceil((sends[0] + DAY_MS - now) / 1000)
+        const hours = Math.max(1, Math.ceil(retryAfter / 3600))
+        return res.json({ status:false, message:`We have already sent ${VERIFICATION_MAX_PER_DAY} verification emails to ${email} today. Please check your inbox and your spam/junk folder, or try again in about ${hours} hour${hours === 1 ? "" : "s"}. If this is not your email address, update it in your profile. If the problem continues, contact our support team.`, data:{state:"limit", retryAfter} });
+      }
+
+      // Keep the new code (it is also in the link) and note this send
+      const verificationCode = randomInt(100000, 1000000);
+      const sentAt = new Date(now)
+      const newEntry = {type: "email", value: email, verifiedOn: verificationCode, sentAt, sends: [...sends.map(time => new Date(time)), sentAt], delivery: "queued"}
+      const previousVerifications = auth.verifications ?? []
+      const {updatedVerifications} = upsertVerification(previousVerifications, newEntry)
+      const updateAuth = await authService.updateAuthentication({_id:auth._id as any},{verifications:updatedVerifications})
+      if(!updateAuth){
+        return res.json({ status:false, message:"We could not prepare the verification email. Please try again.", data:{state:"failed"} });
+      }
+
+      try {
+        const emailVerificationToken = createToken("emailVerification",{auth:auth._id,email,code:verificationCode}, config.verificationToken, true)
+        const confirmEmailBroadcastId = "699da1ebadf430117cc69dc4"
+        const broadcastService = new BroadcastService()
+        const confirmEmailBroadcast = await broadcastService.getBroadcastById(confirmEmailBroadcastId)
+        if(!confirmEmailBroadcast){
+          throw new Error(`the verification email template (broadcast ${confirmEmailBroadcastId}) was not found`)
+        }
+        const {from, subject, body: emailBody, provider} = confirmEmailBroadcast
+        const recipients = [{email,name:auth.username,authId:auth.id}]
+        const verificationLink = `${config.websiteURL}/verify-email/${emailVerificationToken}`
+        const body = emailBody.replace(/\{\{VERIFICATION_LINK\}\}/g, verificationLink);
+        const job = {
+          batchId:"verification-email",
+          from,
+          subject,
+          title:"Verify Email",
+          body,
+          provider,
+          broadcastId:confirmEmailBroadcast.id,
+          recipients,
+          total: recipients.length,
+          timestamp: new Date().toISOString(),
+        };
+
+        // Publishing to the rabbitMQ Queue
+        await publishToQueue('email_jobs', job);
+      }
+      catch(error:any) {
+        logger.error(`Verification email for ${email} was not queued: ${error?.message ?? error}`)
+        // An email that was never queued must not count as sent: put the previous state back
+        await authService.updateAuthentication({_id:auth._id as any},{verifications:previousVerifications})
+          .catch(restoreError => logger.error(`Could not restore the verifications of ${email}: ${restoreError}`))
+        return res.json({ status:false, message:"We could not send the verification email right now. Please try again in a few minutes.", data:{state:"failed"} });
+      }
+
+      return res.json({ status:true, message:`The verification email is on its way to ${email}.`, data:{state:"queued", retryAfter:VERIFICATION_COOLDOWN_SECONDS} });
+    }
+
+    res.json({ status:false, message:"This type of verification is not available yet." });
+  }
+  catch(error:any) {
+    logger.error(`Error in sending verification email: ${error}`)
+    res.json({status:false, message: "We could not send the verification email right now. Please try again in a few minutes."});
+  }
+};
+
+// Where the user's email verification stands: used by the popup to show what happened to the email
+export const verificationStatus = async (req: AuthRequest, res: Response) => {
+  try {
+    const auth = req.auth
+    const email = auth.email as string
+    const entry = (auth.verifications ?? []).find(v => v.type === "email" && v.value === email)
+    const verified = entry?.verifiedOn instanceof Date
+    const sends = recentVerificationSends(entry)
+    const lastSend = sends.length ? sends[sends.length - 1] : 0
+    const retryAfter = Math.max(0, Math.ceil((lastSend + VERIFICATION_COOLDOWN_SECONDS * 1000 - Date.now()) / 1000))
+
+    // none: no email asked for | queued: handed to the email service | delivered | failed
+    // delayed: queued a while ago and there is still no report
+    let state: "verified" | "none" | "queued" | "delivered" | "failed" | "delayed" = "none"
+    if(verified) state = "verified"
+    else if(entry?.delivery === "delivered") state = "delivered"
+    else if(entry?.delivery === "failed") state = "failed"
+    else if(entry?.delivery === "queued") state = Date.now() - lastSend > 3 * 60 * 1000 ? "delayed" : "queued"
+
+    res.json({ status:true, data:{ state, verified, email, retryAfter, sentToday: sends.length, maxPerDay: VERIFICATION_MAX_PER_DAY } });
+  }
+  catch(error:any) {
+    logger.error(`Error reading the verification status: ${error}`)
+    res.json({status:false, message: "We could not check your verification status right now."});
+  }
+};
+
+// Note what the email worker reported about a verification email on the user's record.
+// An email that failed is taken off the daily count, so the user can ask for another one at once.
+async function recordVerificationDelivery(authId: string, email: string, delivered: boolean) {
+  const authService = new AuthService()
+  const auths = await authService.getAuthentication({_id:authId as any})
+  if(auths.length !== 1) return
+  const verifications = auths[0].verifications ?? []
+  const entry = verifications.find(v => v.type === "email" && v.value === email)
+  if(!entry || entry.verifiedOn instanceof Date) return
+
+  const updated: any = { ...entry, delivery: delivered ? "delivered" : "failed" }
+  if(!delivered){
+    const sends = recentVerificationSends(entry).slice(0, -1) // drop the email that failed
+    updated.sends = sends.map(time => new Date(time))
+    if(sends.length) updated.sentAt = new Date(sends[sends.length - 1])
+    else delete updated.sentAt
+  }
+  const {updatedVerifications} = upsertVerification(verifications, updated)
+  await authService.updateAuthentication({_id:authId as any},{verifications:updatedVerifications})
+}
+
+export const logout = async (req: AuthRequest, res: Response) => {
+  try {
+    const auth = req.auth
+    // Check for devices
+    const { userAgent, IpInfo } = await createUserAgent(req);
+    if ('devices' in auth) {
+      let updated = false
+      const devices = auth.devices?.map(device=>{
+        // set the status of the device to 0
+        if(device.useragent == userAgent.useragent || device.ip == userAgent.ip){
+          device.status = 0
+          updated = true
+        }
+        return device
+      })
+      // update the devices or append new one
+      if(updated)
+        auth.devices = devices
+      else
+        auth.devices?.push(userAgent)
+    }
+    else{
+      auth.devices = [userAgent]
+    }
+    const authService = new AuthService();
+    const updateAuth = await authService.updateAuthentication({_id:auth.id}, {devices:auth.devices,JWT:""});
+    // console.log({updateAuth})
+    res.json({ status:true, message:"logged out successfully" });      
+  } 
+  catch(error:any) {
+    logger.error(`Error logging out: ${error}`)   
+    res.json({status:false, message: `Error logging out: ${error.message}`});
+  }
 };
 
 
@@ -331,7 +770,7 @@ export const subscribe2Notification = async (req: AuthRequest, res: Response)=>{
     const auth = req.auth
     const authService = new AuthService();
     // Check for devices
-    const userAgent = createUserAgent(req)
+    const { userAgent, IpInfo } = await createUserAgent(req);
     if ('devices' in auth) {
       let updated = false
       const devices = auth.devices?.map(device=>{
@@ -365,5 +804,43 @@ export const subscribe2Notification = async (req: AuthRequest, res: Response)=>{
   catch(error){
     logger.error(`Error saving subscription : ${error}`)
     res.status(201).json({status:false, message: "Failed to update the arbitrage alert"});
+  }
+}
+
+
+
+// ─── Called by Python worker via RabbitMQ progress messages ────
+// This would normally live in a separate file: src/consumers/progress.consumer.ts
+export async function handleVerificationEmailMessage(msg: any) {
+  const io = getSocketIO();
+  
+  const { email, authId, status, timestamp, broadcastId, batchId } = msg;
+  const createValues: any = { broadcastId, contact: email, status } ;
+  if(authId){
+    createValues.authId = authId
+  }
+  // These run from a message handler: an error here must be logged, never left unhandled
+  try {
+    const broadcastRecipientService = new BroadcastRecipientService()
+    await broadcastRecipientService.createBroadcastRecipient(createValues)
+  } catch (error) {
+    logger.error(`Could not save the delivery of ${email}: ${error}`)
+  }
+  // Keep the user's verification record in step with what happened to the email
+  if(batchId === "verification-email" && authId){
+    try {
+      await recordVerificationDelivery(String(authId), email, status != 0)
+    } catch (error) {
+      logger.error(`Could not record the verification email delivery of ${email}: ${error}`)
+    }
+  }
+  let message = `Email delivered successfully to ${email}`
+  if(status == 0){
+    message = `Failed to deliver email to ${email}, please ensure the email is valid and try again. Contact our support team if problem persist`
+  }
+  const alertType = status?"success":"error"
+  // Only to that user's own room (not to every connected browser: the message has their email address)
+  if(authId){
+    io.to(`auth:${authId}`).emit("global_notification", {status, message, timestamp, alertType, email, authId });
   }
 }

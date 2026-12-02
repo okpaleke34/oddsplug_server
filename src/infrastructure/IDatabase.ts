@@ -1,5 +1,8 @@
 import { IUserDetailRepository } from './repositories/user-detail.interface';
 import { ISupportRepository } from './repositories/support.interface';
+import { IActivityRepository } from './repositories/activity.interface';
+import { IBroadcastRepository } from './repositories/broadcast.interface';
+import { IBroadcastRecipientRepository } from './repositories/broadcast-recipient.interface';
 import { IUserSettingRepository } from './repositories/user-setting.interface';
 import { IAdministratorRepository } from './repositories/administrator.interface';
 import { IArbitrageRepository } from './repositories/arbitrage.interface';
@@ -21,6 +24,9 @@ export interface IDatabase {
   matchedMarket: IMatchedMarketRepository;
   subscription: ISubscriptionRepository;
   support: ISupportRepository;
+  activity: IActivityRepository;
+  broadcast: IBroadcastRepository;
+  broadcastRecipient: IBroadcastRecipientRepository;
   userSetting: IUserSettingRepository;
   exclusionRule: IExclusionRuleRepository;
   authentication: IAuthenticationRepository;

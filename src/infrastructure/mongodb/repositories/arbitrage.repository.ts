@@ -66,6 +66,31 @@ export class ArbitrageRepository implements IArbitrageRepository {
     return Arbitrage.aggregate(aggregate).exec();
   }
 
+  
+  public async updateBookingCode(filter:IArbitrageOptional, updates: object): Promise<any> {   
+    const filterQuery: FilterQuery<IArbitrage> = filter as FilterQuery<IArbitrage>;
+
+    if (typeof updates !== 'object' || Object.keys(updates).length === 0) {
+      return {status:false,error: 'Invalid update data' };
+    }
+
+    // Build $set object dynamically
+    const setObj = {};
+    for (const [key, value] of Object.entries(updates)) {
+      setObj[`bookingCodes.${key}`] = value;  // Dot notation for dynamic keys
+    }
+
+    const result = await Arbitrage.findOneAndUpdate(
+      filterQuery,
+      { $set: setObj },
+      { new: true, runValidators: true }
+    );
+    if (!result) {
+      return { status:false, error: 'Document not found' };
+    }
+    return {status:true,message:"booking code updated successfully"}
+  }
+
   public async update(filter:IArbitrageOptional, plan: IArbitrageOptional): Promise<IArbitrage | null> {   
     const filterQuery: FilterQuery<IArbitrageOptional> = filter as FilterQuery<IArbitrageOptional>; 
     const updated = await Arbitrage.findOneAndUpdate(filterQuery, plan, { new: true }).exec();

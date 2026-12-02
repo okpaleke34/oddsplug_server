@@ -30,6 +30,7 @@ export interface IArbitrage extends Document {
   sport: string;
   gameType: string;
   bookmakers: IBookmaker[];
+  bookingCodes: object;
   firstScannedAt: string;
   startAt: string;
   lastScannedAt: string;
@@ -53,6 +54,11 @@ const arbitrageSchema: Schema = new Schema({
   sport: { type: String, required: true, comment: 'Football' },
   gameType: { type: String, required: true, comment: 'Prematch,Live' },
   bookmakers: { type: [Object], comment: '{bookmaker:bet9ja,teams:Arsenal vs chelsea,market:ov,odd:2.3,odds:[2.3,1.5]}' },
+  bookingCodes: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {},
+    comment: '{[bookmaker1-outcome]:[bookingCode],[bookmaker2-outcome]:[bookingCode]}'
+  },
   firstScannedAt: { type: String, required: true },
   startAt: { type:  String, required: true },
   lastScannedAt: { type: String, required: true },

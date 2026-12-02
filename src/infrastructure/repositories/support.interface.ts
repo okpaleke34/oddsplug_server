@@ -6,6 +6,7 @@ export interface ISupportRepository {
   findAll(): Promise<ISupport[]>;
   findByAggregate(aggregate: any): Promise<ISupport[]>;
   findSelection(filter:ISupportOptional): Promise<ISupport[]>;
+  countSelection(filter:ISupportOptional): Promise<number>;
   update(filter:ISupportOptional, arbitrage: ISupportOptional): Promise<ISupport | null>;
   delete(id: string): Promise<ISupport | null>
 }

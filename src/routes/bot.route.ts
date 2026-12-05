@@ -8,11 +8,12 @@ const router = Router();
 // router.route('/').get(getUsers).post(createUser);
 router.get("/send-notification",bot.sendNotification);
 router.post("/send-telegram-message",bot.sendTelegramMessage);
-// router.use(botAuth)
+router.use(botAuth)
 
 // Authenticated for bots
 // router.post("/fetch-bot-arbitrages",bot.fetchBotArbitrages);
 router.post("/post-arbitrage",bot.postArbitrage);
+router.post("/post-arbitrages",bot.postArbitrages);
 // router.post("/update-arbitrage",bot.updateArbitrage);
 router.post("/remove-arbitrages",bot.removeArbitrage);
 

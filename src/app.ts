@@ -31,6 +31,8 @@ const port = process.env.PORT || 3400
 const app = express()
 const server = http.createServer(app);
 const CORS_ORIGIN = "*";
+// A batch of arbitrages is larger than the default 100kb limit. Must come before the general parsers.
+app.use('/v1/bot/post-arbitrages', bodyParser.urlencoded({extended:true, limit:'5mb'}), bodyParser.json({limit:'5mb'}));
 app.use(express.json());
 // Middleware to get client's IP address
 app.use(requestIp.mw());

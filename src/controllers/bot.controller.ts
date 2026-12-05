@@ -65,14 +65,19 @@ export const sendNotification = async (req: Request, res: Response)=>{
 }
 
 const sendTelegramArbMessage = async (chatId: number, message: string) => {
-    const bot = new TelegramBot(config.telegramBotToken);
-    // const result = await bot.sendMessage(chatId, JSON.stringify(message));
-    const result = await bot.sendMessage(chatId, message, {parse_mode: 'Markdown', reply_markup: {
-        inline_keyboard: [[
-        { text: "View at Oddsplug Website 🌐", url: "https://oddsplug.com/?utm_source=telegram&utm_medium=bot&utm_campaign=arbitrage_alert" }
-        ]]
-    }});
-    return result;
+    try{
+        const bot = new TelegramBot(config.telegramBotToken);
+        return await bot.sendMessage(chatId, message, {parse_mode: 'Markdown', reply_markup: {
+            inline_keyboard: [[
+            { text: "View at Oddsplug Website 🌐", url: "https://oddsplug.com/?utm_source=telegram&utm_medium=bot&utm_campaign=arbitrage_alert" }
+            ]]
+        }});
+    }
+    catch(error){
+        // Callers do not wait for this, so it must not throw
+        logger.error(`Error sending Telegram arbitrage message: ${error}`)
+        return null
+    }
 }
 
 // If post arbitrage, it will send the arbitrage to the client
@@ -120,7 +125,8 @@ export const postArbitrage = async (req: Request, res: Response)=>{
         let emitStatus = ""
         let expiredUpdate = false
         // Check if the arbitrage already exist in the database
-        const foundArbitrages = await arbitrageService.getActiveArbitrages({sport:data.sport,gameType:data.gameType,arbId:data.arbId});
+        // getDetailedArbitrages, because getActiveArbitrages leaves out the history
+        const foundArbitrages = await arbitrageService.getDetailedArbitrages({sport:data.sport,gameType:data.gameType,arbId:data.arbId});
         if(foundArbitrages.length > 0){
             const foundArbitrage = foundArbitrages[foundArbitrages.length - 1]
             if(foundArbitrage.status === 2){
@@ -235,6 +241,175 @@ const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
         res.status(500).send({status:false,message:`Error Posting Arbitrage: ${err}`})
     }
 }
+
+// =============================================================================================
+// Batch endpoint for the engine (ARB_POST_MODE=batch)
+//
+//   POST /v1/bot/post-arbitrages
+//   body (form field "data", JSON string):
+//   {
+//     "matchId":  "Arsenal_Chelsea_1800000000",
+//     "sport":    "Football",
+//     "gameType": "prematch" | "live",
+//     "scanId":   "ABCD15051226NP",
+//     "arbitrages": [ <same object the engine sends to /v1/bot/post-arbitrage>, ... ]
+//   }
+//
+// The list is COMPLETE for that match: active arbs of the match that are not in it (or that are now
+// excluded by a rule) are expired (status -1) and removed from the browser. An empty list expires
+// every active arb of the match.
+//
+// Differences from postArbitrage (one arb per request):
+//   - exclusion rules and market definitions are read ONCE per batch
+//   - all existing arbs are found with ONE query ($in on arbId)
+//   - unchanged arbs (same hash, still active) only get lastScannedAt/lastScanId:
+//     no history entry, no socket emit (arbId is stable now, so every scan re-posts live arbs)
+//   - one bad arb does not stop the rest of the batch (it is counted in "failed")
+//   - Telegram / push rules are those of postArbitrage: new (or status -1 and back) arb >= 2.0% without 1xBet
+// =============================================================================================
+
+export const postArbitrages = async (req: Request, res: Response) => {
+    try {
+        const batch = JSON.parse(req.body.data)
+        const { matchId, sport, gameType, scanId } = batch
+        // A missing list must not be read as an empty one: that would expire the whole match
+        if (!matchId || !sport || !gameType || !Array.isArray(batch.arbitrages)) {
+            res.status(400).send({ status: false, message: "matchId, sport, gameType and arbitrages (array) are required" })
+            return
+        }
+        const arbitrages: any[] = batch.arbitrages
+
+        const io = res.locals.socket_io
+        const emitTo = `${sport}-${gameType}`.toLowerCase()
+        const emitAll = `All-${gameType}`.toLowerCase()
+
+        // 1. Exclusion rules: once per batch
+        const exclusionRuleService = new ExclusionRuleService()
+        const exclusionRules = await exclusionRuleService.getExclusionRule({ status: 1 })
+        const rules = exclusionRules.map((exclusionRule) => exclusionRule.rule)
+        const { validArbitrages } = filterArbList(arbitrages, rules)
+
+        // 2. Market definitions: once per batch
+        const utilityService = new UtilityService()
+        const marketDefinitions = await utilityService.getUtilityByName(
+            `market_definition_${getIdNameBySportName(sport)}`.toLowerCase()
+        )
+        if (!marketDefinitions) {
+            logger.error(`postArbitrages: market definitions not found for ${sport}`)
+        }
+
+        // 3. Existing arbs for this batch: one query
+        // getDetailedArbitrages, because getActiveArbitrages leaves out the history
+        const arbitrageService = new ArbitrageService()
+        const arbIds = validArbitrages.map((a) => a.arbId)
+        const existing = arbIds.length
+            ? await arbitrageService.getDetailedArbitrages({ sport, gameType, arbId: { $in: arbIds } })
+            : []
+        const existingById = new Map<string, IArbitrage>()
+        for (const found of existing) existingById.set(found.arbId, found) // last one wins, like foundArbitrages[length - 1]
+
+        const counts = { created: 0, updated: 0, unchanged: 0, ignored: 0, expired: 0, failed: 0 }
+
+        // 4. Create / update each arb
+        for (const data of validArbitrages) {
+            try {
+                const found = existingById.get(data.arbId)
+                let postedArbitrage: IArbitrage | null = null
+                let emitStatus = ""
+                let expiredUpdate = false
+
+                if (found) {
+                    if (found.status === 2) {
+                        counts.ignored++ // marked invalid by admin
+                        continue
+                    }
+                    if (found.status === 1 && found.hash === data.hash) {
+                        // Same odds, still active: just record that it was seen again
+                        await arbitrageService.updateArbitrage(
+                            { _id: found._id },
+                            { lastScannedAt: data.lastScannedAt, lastScanId: data.lastScanId }
+                        )
+                        counts.unchanged++
+                        continue
+                    }
+                    expiredUpdate = found.status === -1
+                    const newHistory = {
+                        scannedAt: found.lastScannedAt,
+                        bookmakers: found.bookmakers,
+                        arbPercentage: found.arbPercentage,
+                        scanId: found.lastScanId,
+                    }
+                    data.scanId = found.scanId
+                    data.verified = found?.verified ? found.verified : 0
+                    data.firstScannedAt = found.firstScannedAt
+                    data.history = found.history ? [...found.history, newHistory] : [newHistory]
+                    data.status = 1
+                    postedArbitrage = await arbitrageService.updateArbitrage({ _id: found._id }, data)
+                    if (!postedArbitrage) {
+                        logger.error(`postArbitrages: could not update ${data.arbId}`)
+                        counts.failed++
+                        continue
+                    }
+                    emitStatus = "update"
+                    counts.updated++
+                } else {
+                    postedArbitrage = await arbitrageService.createArbitrage(data)
+                    existingById.set(data.arbId, postedArbitrage) // the same arbId twice in a batch is created once
+                    emitStatus = "new"
+                    counts.created++
+                }
+
+                if (!marketDefinitions || !postedArbitrage) continue
+                const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage], marketDefinitions.data)[0]
+                io.emit(emitTo, { status: emitStatus, data: postReadyArbitrage })
+                io.emit(emitAll, { status: emitStatus, data: postReadyArbitrage })
+
+                // Telegram / push: unchanged rules (every new or expired-and-back arb >= 2.0%, no 1xBet)
+                const is1xBetPresent = postReadyArbitrage.bookmakers
+                    .map((bookmaker) => bookmaker.bookmaker.toLowerCase())
+                    .includes("1xbet")
+                if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
+                    const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
+                    const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
+                    await sendNotificationService(title, body, 2)
+
+                    const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️"
+                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {
+                        const oddsString = Object.entries(bookmaker.odds)
+                            .map(([key, value]) => `*${key}* (${value})`).join(" | ")
+                        return `• *${bookmaker.bookmaker}*: ${oddsString}`
+                    }).join("\n")}`
+                    sendTelegramArbMessage(-1001901311412, telegramMessage)
+                }
+            } catch (err) {
+                counts.failed++
+                logger.error(`postArbitrages: ${data.arbId} of match ${matchId} failed: ${err}`)
+            }
+        }
+
+        // 5. Expire active arbs of this match that are no longer found, or are now excluded
+        const keepIds = new Set(validArbitrages.map((a) => a.arbId))
+        const stillActive = await arbitrageService.getActiveArbitrages({ sport, gameType, matchId, status: 1 })
+        const gone = stillActive.filter((a) => !keepIds.has(a.arbId))
+        if (gone.length > 0) {
+            const modified = await arbitrageService.updateManyArbitrage(
+                { _id: { $in: gone.map((a) => a._id) } },
+                { status: -1, lastScanId: scanId }
+            )
+            counts.expired = modified ?? 0
+            // Same message as removeArbitrage: the browser expects a list of arbIds
+            const removed = { status: "remove", data: gone.map((a) => a.arbId) }
+            io.emit(emitTo, removed)
+            io.emit(emitAll, removed)
+        }
+
+        res.send({ status: true, message: "Batch processed", ...counts })
+    } catch (err) {
+        logger.error(`Error Posting Arbitrages batch: ${err}`)
+        res.status(500).send({ status: false, message: `Error Posting Arbitrages batch: ${err}` })
+    }
+}
+
 export const updateArbitrage = async (req: Request, res: Response)=>{
     // try{
     //     req.body.bookmakers = JSON.parse(req.body.bookmakers)
@@ -298,7 +473,7 @@ export const removeArbitrage = async (req: Request, res: Response)=>{
         const arbitrageService = new ArbitrageService();
 
 
-        Object.entries(arbIdDict).forEach(async ([key, value]) => {
+        await Promise.all(Object.entries(arbIdDict).map(async ([key, value]) => {
             try {
                 const condition = { arbId: { $in: value } }
                 const newValueUpdate = { status }
@@ -318,7 +493,7 @@ export const removeArbitrage = async (req: Request, res: Response)=>{
                 errors.push(err);
                 // Continue to the next iteration
             }
-        });
+        }));
         
         if (errors.length > 0) {
             logger.error(`Errors occurred while removing arbitrage: ${errors}`);

@@ -390,7 +390,13 @@ export const postArbitrages = async (req: Request, res: Response) => {
         // 5. Expire active arbs of this match that are no longer found, or are now excluded
         const keepIds = new Set(validArbitrages.map((a) => a.arbId))
         const stillActive = await arbitrageService.getActiveArbitrages({ sport, gameType, matchId, status: 1 })
-        const gone = stillActive.filter((a) => !keepIds.has(a.arbId))
+        const compared = new Set(
+            (Array.isArray(batch.comparedBookmakers) ? batch.comparedBookmakers : []).map((b: string) => b.toLowerCase())
+        )
+        const gone = stillActive.filter((a) =>
+            !keepIds.has(a.arbId) &&
+            a.bookmakers.every((b) => compared.has(b.bookmaker.toLowerCase()))
+        )
         if (gone.length > 0) {
             const modified = await arbitrageService.updateManyArbitrage(
                 { _id: { $in: gone.map((a) => a._id) } },

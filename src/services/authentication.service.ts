@@ -59,65 +59,60 @@ export default class AuthService {
     return db.authentication.delete(id);
   }
 
-  public async getArbitrageUsersSubscriptions(minimumAlert: number): Promise<any> {
-    // Aggregate pipeline to get users with active devices, active subscriptions and minimum alert greater than or equal to the minimumAlert
+  /**
+   * Push subscriptions of the devices that should be told about an arbitrage of `arbPercentage`.
+   * A user is told when: the device has notifications on, their alert level (user_settings.arbitrageAlert,
+   * "alert me at 2%") is at or below the arbitrage's percentage, alerts are not off (saved as 100),
+   * and they have a paid plan that has not ended.
+   */
+  public async getArbitrageUsersSubscriptions(arbPercentage: number): Promise<any> {
     const aggregate = [
-      { $unwind: '$devices' }, // Deconstruct devices array to filter individual documents
-      { 
+      { $unwind: '$devices' }, // one row for each device
+      {
         $match: {
           'devices.status': 1,
-          'devices.notificationSubscription': { $ne: null } 
-        } 
+          'devices.notificationSubscription': { $nin: [null, ''] }
+        }
       },
-      // Lookup to join Authentication documents with UserSetting documents
       {
         $lookup: {
-          from: 'usersettings', // Name of the UserSetting collection (make sure it's correct)
-          localField: '_id', // Field from Authentication collection
-          foreignField: 'authId', // Field from UserSetting collection
-          as: 'userSettings' // Output array field
+          from: 'user_settings',
+          localField: '_id',
+          foreignField: 'authId',
+          as: 'userSettings'
         }
       },
-      // Unwind the userSettings array to work with individual user settings
-      {
-        $unwind: '$userSettings'
-      },
-      // Match to filter only those userSettings where arbitrageAlert is greater than or equal to minimumAlert
+      { $unwind: '$userSettings' },
       {
         $match: {
-          'userSettings.arbitrageAlert': { $gte: minimumAlert }
+          $and: [
+            { 'userSettings.arbitrageAlert': { $lte: arbPercentage } },
+            { 'userSettings.arbitrageAlert': { $lt: 100 } }
+          ]
         }
       },
-      // Lookup to join Authentication documents with Subscription documents
+      // only users with a plan that is paid and still running (looked up, not unwound, so a user with
+      // several plans does not get the same notification several times)
       {
         $lookup: {
-          from: 'subscriptions', // Name of the Subscription collection
-          localField: '_id', // Field from Authentication collection
-          foreignField: 'authId', // Field from Subscription collection
-          as: 'subscriptions' // Output array field
+          from: 'subscriptions',
+          let: { authId: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$authId', '$$authId'] }, status: 1, endDate: { $gte: new Date() } } },
+            { $limit: 1 }
+          ],
+          as: 'activePlan'
         }
       },
-      // Unwind the subscriptions array to work with individual subscriptions
+      { $match: { 'activePlan.0': { $exists: true } } },
       {
-        $unwind: '$subscriptions'
-      },
-      // Match to filter only those subscriptions where status is 1
-      {
-        $match: {
-          'subscriptions.status': 1
-        }
-      },
-      // Project the required fields
-      { 
-        $project: { 
-          _id: 1, 
+        $project: {
+          _id: 1,
           'devices.notificationSubscription': 1,
-          // email: 1,
-        } 
+        }
       }
     ];
-    
-    
+
     const results = await this.getAggregate(aggregate);
     // console.log(results)
     if(results.length > 0){
@@ -126,8 +121,7 @@ export default class AuthService {
           const devices: any = doc.devices
           return devices.notificationSubscription
         }
-      });
-      // console.log(subscriptions)
+      }).filter(Boolean);
       return subscriptions;
     }
     return [];

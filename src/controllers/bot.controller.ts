@@ -11,10 +11,11 @@ import TelegramBot from "node-telegram-bot-api";
 import ExclusionRuleService from '../services/exclusion-rule.service';
 
 
-export const sendNotificationService = async (title: string, body: string, minArbitrage:number)=>{
+// arbPercentage: the profit of the arbitrage; only users whose alert level is at or below it are told
+export const sendNotificationService = async (title: string, body: string, arbPercentage:number)=>{
     try{      
       const authService = new AuthService();
-      const usersSubscriptions = await authService.getArbitrageUsersSubscriptions(minArbitrage);
+      const usersSubscriptions = await authService.getArbitrageUsersSubscriptions(arbPercentage);
       if(usersSubscriptions.length == 0){
         return {status:true, message: "No user found to send the notification"}
       }
@@ -60,7 +61,7 @@ export const sendNotificationService = async (title: string, body: string, minAr
 export const sendNotification = async (req: Request, res: Response)=>{
     const title = "Test Notification"
     const body = "This is a test notification"
-    const result = await sendNotificationService(title,body, 1)
+    const result = await sendNotificationService(title,body, 99) // 99: everyone who has alerts on
     res.status(200).json(result)
 }
 
@@ -201,7 +202,7 @@ const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
                 const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
                 const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
                 // TODO: Make sure the gameType, bookmaker and sports is the one that the user subscribed to
-                const result = await sendNotificationService(title,body, 2);
+                const result = await sendNotificationService(title,body, Number(postReadyArbitrage.arbPercentage));
 
                 const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
                 const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
@@ -371,7 +372,7 @@ export const postArbitrages = async (req: Request, res: Response) => {
                 if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
                     const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
                     const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
-                    await sendNotificationService(title, body, 2)
+                    await sendNotificationService(title, body, Number(postReadyArbitrage.arbPercentage))
 
                     const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️"
                     const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {

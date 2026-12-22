@@ -16,6 +16,9 @@ router.use(authenticateUserToken);
 
 router.get("/dashboard",user.dashboardInit);
 router.get("/bet-settings",user.betSettingsInit);
+router.get("/alert-rules",user.getAlertRules);
+router.post("/alert-rules",user.saveAlertRules);
+router.post("/alert-rules/test",user.testAlertPush);
 router.get("/profile",user.getProfile); 
 
 router.get("/bet-histories",user.betHistories);

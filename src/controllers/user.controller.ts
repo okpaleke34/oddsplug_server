@@ -14,6 +14,8 @@ import UtilityService from '../services/utility.service';
 import SubscriptionService from '../services/subscription.service';
 import UserSettingService from '../services/user-setting.service';
 import ArbitrageService from '../services/arbitrage.service';
+import { sanitizeAlertRules, MAX_ALERT_RULES } from '../utils/alert-rules';
+import { sendTestPush } from './bot.controller';
 
 
 export const getActivePlans = async (req: Request, res: Response) => {
@@ -561,7 +563,8 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
 // updateBetSettings
 export const updateBetSettings = async (req: AuthRequest, res: Response) => {
   try {
-    const settings = req.body;
+    const settings = {...req.body};
+    delete settings.alertRules // saved only through /alert-rules, which checks them
     const authId = req.auth?._id
     const userSettingService = new UserSettingService()
     const updateSettings = await userSettingService.updateUserSetting({authId},{...settings})
@@ -670,5 +673,45 @@ export const getLogRocketSettings = async (req: AuthRequest, res: Response) => {
   catch (error: any) {
     logger.error(error.message);
     res.status(500).json({"status":false,  message: error.message });    
+  }
+}
+
+// Push alert rules of the signed-in user
+export const getAlertRules = async (req: AuthRequest, res: Response) => {
+  try {
+    const authId = req.auth?._id
+    const [settings] = await new UserSettingService().getUserSetting({authId})
+    res.status(200).json({status:true, data:{rules: settings?.alertRules ?? [], max: MAX_ALERT_RULES}});
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({status:false, message: error.message });
+  }
+}
+
+export const saveAlertRules = async (req: AuthRequest, res: Response) => {
+  try {
+    let rules
+    try { rules = sanitizeAlertRules(req.body?.rules) }
+    catch (e: any) { return res.status(400).json({status:false, message: e.message }) }
+    const authId = req.auth?._id
+    const saved = await new UserSettingService().updateUserSetting({authId},{alertRules: rules})
+    if(!saved) return res.status(404).json({status:false, message: "Your settings were not found" });
+    res.status(200).json({status:true, message:"Alert rules saved", data:{rules, max: MAX_ALERT_RULES}});
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({status:false, message: error.message });
+  }
+}
+
+export const testAlertPush = async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await sendTestPush(req.auth?._id)
+    res.status(result.status ? 200 : 400).json(result);
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({status:false, message: error.message });
   }
 }

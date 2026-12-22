@@ -1,4 +1,5 @@
 import db from '../infrastructure/index';
+import AuthenticationModel from '../infrastructure/mongodb/models/authentication.model';
 import bcrypt from 'bcryptjs';
 import { IAuthentication,IAuthenticationOptional } from '../infrastructure/mongodb/models/authentication.model';
 import { IResponse, IUserDTO } from '../types/global';
@@ -60,13 +61,13 @@ export default class AuthService {
   }
 
   /**
-   * Push subscriptions of the devices that should be told about an arbitrage of `arbPercentage`.
-   * A user is told when: the device has notifications on, their alert level (user_settings.arbitrageAlert,
-   * "alert me at 2%") is at or below the arbitrage's percentage, alerts are not off (saved as 100),
-   * and they have a paid plan that has not ended.
+   * Devices that can receive a push right now: notifications on, and a paid plan that has not ended.
+   * Each row carries the user's alert settings so the caller can decide (rules, or the old "alert at %" level).
+   * Pass `authId` to look at one account only.
    */
-  public async getArbitrageUsersSubscriptions(arbPercentage: number): Promise<any> {
-    const aggregate = [
+  public async getAlertDevices(authId?: any): Promise<{ authId: string; subscription: any; arbitrageAlert: number | null; alertRules: any[]; timezone: string }[]> {
+    const aggregate: any[] = [
+      ...(authId ? [{ $match: { _id: authId } }] : []),
       { $unwind: '$devices' }, // one row for each device
       {
         $match: {
@@ -83,14 +84,6 @@ export default class AuthService {
         }
       },
       { $unwind: '$userSettings' },
-      {
-        $match: {
-          $and: [
-            { 'userSettings.arbitrageAlert': { $lte: arbPercentage } },
-            { 'userSettings.arbitrageAlert': { $lt: 100 } }
-          ]
-        }
-      },
       // only users with a plan that is paid and still running (looked up, not unwound, so a user with
       // several plans does not get the same notification several times)
       {
@@ -109,22 +102,32 @@ export default class AuthService {
         $project: {
           _id: 1,
           'devices.notificationSubscription': 1,
+          'userSettings.arbitrageAlert': 1,
+          'userSettings.alertRules': 1,
+          'userSettings.timezone': 1,
         }
       }
     ];
 
-    const results = await this.getAggregate(aggregate);
-    // console.log(results)
-    if(results.length > 0){
-      const subscriptions = results.map(doc => {
-        if(doc.devices !== undefined){ 
-          const devices: any = doc.devices
-          return devices.notificationSubscription
-        }
-      }).filter(Boolean);
-      return subscriptions;
-    }
-    return [];
+    const results: any[] = await this.getAggregate(aggregate);
+    return results
+      .filter((doc) => doc.devices?.notificationSubscription)
+      .map((doc) => ({
+        authId: String(doc._id),
+        subscription: doc.devices.notificationSubscription,
+        arbitrageAlert: typeof doc.userSettings?.arbitrageAlert === 'number' ? doc.userSettings.arbitrageAlert : null,
+        alertRules: Array.isArray(doc.userSettings?.alertRules) ? doc.userSettings.alertRules : [],
+        timezone: typeof doc.userSettings?.timezone === 'string' ? doc.userSettings.timezone : 'UTC',
+      }));
+  }
+
+  /** Forget a device's push subscription once the browser says it is gone (404/410). */
+  public async removeDeadSubscription(authId: string, endpoint: string): Promise<void> {
+    await AuthenticationModel.updateOne(
+      { _id: authId },
+      { $set: { 'devices.$[d].notificationSubscription': null } },
+      { arrayFilters: [{ 'd.notificationSubscription.endpoint': endpoint }] }
+    ).exec();
   }
 
   public async usersSubscriptions(): Promise<any> {

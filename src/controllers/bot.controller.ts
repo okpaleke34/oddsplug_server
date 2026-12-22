@@ -8,49 +8,30 @@ import { IArbitrage } from '../infrastructure/mongodb/models/arbitrage.model';
 import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
+import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
 import ExclusionRuleService from '../services/exclusion-rule.service';
 
 
-// arbPercentage: the profit of the arbitrage; only users whose alert level is at or below it are told
-export const sendNotificationService = async (title: string, body: string, arbPercentage:number)=>{
-    try{      
+// Tell the users whose alert rules (or, with no rules, their "alert at %" level) match this arbitrage.
+// Returns counts so the caller can log them.
+export const sendNotificationService = async (title: string, body: string, arb: AlertArbitrage, url = "https://oddsplug.com")=>{
+    try{
       const authService = new AuthService();
-      const usersSubscriptions = await authService.getArbitrageUsersSubscriptions(arbPercentage);
-      if(usersSubscriptions.length == 0){
-        return {status:true, message: "No user found to send the notification"}
+      const devices = await authService.getAlertDevices();
+      const nowMs = Date.now()
+      const targets = devices.filter((d) => {
+        if(d.alertRules.length > 0){
+          const matched = d.alertRules.find((rule: AlertRule) => ruleMatches(rule, arb, d.timezone, nowMs))
+          // the hourly limit is only counted for a rule that matched
+          return !!matched && takeHourlySlot(`${d.authId}:${matched.id}`, matched.maxPerHour ?? null, nowMs)
+        }
+        // no rules: the old behaviour, an alert level in settings (100 = off)
+        return d.arbitrageAlert !== null && d.arbitrageAlert < 100 && d.arbitrageAlert <= arb.arbPercentage
+      })
+      if(targets.length == 0){
+        return {status:true, message: "No user found to send the notification", sent:0, failed:0, removed:0}
       }
-
-      const notificationPayload = {
-          title,
-          body,
-          icon: "https://oddsplug.com/public/icon-192x192.png",
-          data: {
-            url: "https://oddsplug.com",
-          },
-      };
-  
-      try {
-
-        webpush.setVapidDetails(
-            "mailto:okpaleke34.pl@gmail.com",
-            config.vapid.public,
-            config.vapid.private
-        );
-        // Send notifications to all subscriptions in parallel
-        await Promise.all(
-            usersSubscriptions.map((subscription) =>
-                webpush.sendNotification(subscription, JSON.stringify(notificationPayload))
-            )
-        );
-    
-        // Return a success result
-        return { status: true, message: "Notification sent successfully." };
-      }
-      catch (error) {
-        // Log the error and return a failure result
-        logger.error(`Error sending notification: ${error}`);
-        return { status: false, message: `Failed to send notification: ${error}` };
-      }
+      return await deliverPush(targets, title, body, url)
     }
     catch(error){
       logger.error(`Error sending notification : ${error}`)
@@ -58,10 +39,69 @@ export const sendNotificationService = async (title: string, body: string, arbPe
     }
 }
 
+// Send to each device on its own so one bad device does not stop the rest; forget devices the browser says are gone
+const deliverPush = async (targets: {authId: string, subscription: any}[], title: string, body: string, url: string) => {
+    webpush.setVapidDetails(
+        "mailto:okpaleke34.pl@gmail.com",
+        config.vapid.public,
+        config.vapid.private
+    );
+    const payload = JSON.stringify({
+        title,
+        body,
+        icon: "https://oddsplug.com/public/icon-192x192.png",
+        data: { url },
+    });
+    let sent = 0, failed = 0, removed = 0
+    await Promise.all(targets.map(async (t) => {
+        try{
+            await webpush.sendNotification(t.subscription, payload)
+            sent++
+        }
+        catch(error: any){
+            if(error?.statusCode === 404 || error?.statusCode === 410){
+                removed++
+                try{ await new AuthService().removeDeadSubscription(t.authId, t.subscription?.endpoint) }
+                catch(e){ logger.error(`Could not remove a dead push subscription: ${e}`) }
+            }
+            else{
+                failed++
+                logger.error(`Push to a device failed: ${error?.statusCode ?? ''} ${error?.body ?? error}`)
+            }
+        }
+    }))
+    logger.info(`Push sent to ${sent} device(s), ${failed} failed, ${removed} removed`)
+    return { status: true, message: "Notification sent.", sent, failed, removed };
+}
+
+// "Send me a test" from the website: only this user's own devices
+export const sendTestPush = async (authId: any) => {
+    const devices = await new AuthService().getAlertDevices(authId)
+    if(devices.length == 0){
+        return { status: false, message: "No device of yours has notifications turned on (or your plan has ended).", sent: 0, failed: 0, removed: 0 }
+    }
+    return await deliverPush(devices, "Oddsplug test alert", "Notifications are working on this device.", "https://oddsplug.com/account/bet-settings")
+}
+
+// Push for a new (or returning) arbitrage. Whether a user gets it is decided by their own alert rules,
+// so it is not held back by the 2% Telegram level; 1xBet arbitrages are still never announced.
+const pushArbitrage = async (arb: any) => {
+    const title = `${arb.arbPercentage}% ${arb.sport} arbitrage`
+    const names = arb.bookmakers.map((b: any) => b.bookmaker).join(" + ")
+    const body = `${arb.bookmakers[0]?.teams ?? ""} · ${arb?.market?.name ?? arb.marketCode} · ${names}`
+    return await sendNotificationService(title, body, {
+        arbPercentage: Number(arb.arbPercentage),
+        sport: arb.sport,
+        gameType: arb.gameType,
+        startAt: arb.startAtTimestamp ?? arb.startAt,
+        bookmakers: arb.bookmakers,
+    }, "https://oddsplug.com/?utm_source=push&utm_medium=notification")
+}
+
 export const sendNotification = async (req: Request, res: Response)=>{
     const title = "Test Notification"
     const body = "This is a test notification"
-    const result = await sendNotificationService(title,body, 99) // 99: everyone who has alerts on
+    const result = await sendNotificationService(title,body, {arbPercentage: 99, sport: "Football", gameType: "Prematch", bookmakers: []}) // matches anyone whose alerts allow 99%
     res.status(200).json(result)
 }
 
@@ -196,13 +236,11 @@ const bookmakersListLowercase = postReadyArbitrage.bookmakers.map(bookmaker =>
 const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
 	
 
-            // Send if the arbitrage is > 2.0% and the arbitrage is new or it is an expired arbitrage being updated and 1xbet is not one of the bookmakers
+            if((emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
+                await pushArbitrage(postReadyArbitrage)
+            }
+            // Telegram: the arbitrage is > 2.0% and it is new or an expired arbitrage being updated and 1xbet is not one of the bookmakers
             if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
-                // const title = `Oddsplug: 2.01% Arbitrage`
-                const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
-                const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
-                // TODO: Make sure the gameType, bookmaker and sports is the one that the user subscribed to
-                const result = await sendNotificationService(title,body, Number(postReadyArbitrage.arbPercentage));
 
                 const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
                 const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
@@ -369,10 +407,10 @@ export const postArbitrages = async (req: Request, res: Response) => {
                 const is1xBetPresent = postReadyArbitrage.bookmakers
                     .map((bookmaker) => bookmaker.bookmaker.toLowerCase())
                     .includes("1xbet")
+                if ((emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
+                    await pushArbitrage(postReadyArbitrage)
+                }
                 if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
-                    const title = `Oddsplug: ${postReadyArbitrage.arbPercentage}% Arbitrage`
-                    const body = `${postReadyArbitrage.bookmakers[0].teams} ${postReadyArbitrage?.market?.name}`
-                    await sendNotificationService(title, body, Number(postReadyArbitrage.arbPercentage))
 
                     const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️"
                     const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {

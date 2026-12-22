@@ -16,6 +16,7 @@ export interface IUserSetting extends Document {
     sports: string[];
     timezone: string;
     country: string;
+    alertRules: any[]; // push alert rules, see utils/alert-rules.ts
 }
 
 const userSettingSchema: Schema = new Schema({
@@ -27,7 +28,8 @@ const userSettingSchema: Schema = new Schema({
     bookmakers: { type: Array, required: false },
     sports: { type: Array, required: false },
     timezone: { type: Object, required: false },
-    country: { type: Object, required: false }
+    country: { type: Object, required: false },
+    alertRules: { type: Array, required: false, default: [] }
 },
 { timestamps: true }
 );

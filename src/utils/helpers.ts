@@ -670,10 +670,65 @@ export const scannedBookmakers = {
   "zebet":{
     "icon":"https://oddsplug.com/bucket/bookmakers/zebet.png",
     "link":"https://www.zebet.ng/"
+  },
+  "1win":{
+    "icon":"https://oddsplug.com/bucket/bookmakers/_1win.png",
+    "link":"https://1win.ng/",
+  },
+  "betgr8":{
+    "icon":"https://oddsplug.com/bucket/bookmakers/betgr8.png",
+    "link":"https://betgr8.com/",
+  },
+  "betway":{
+    "icon":"https://oddsplug.com/bucket/bookmakers/betway.png",
+    "link":"https://betway.com/",
+  },
+  "footballdotcom":{
+    "icon":"https://oddsplug.com/bucket/bookmakers/footballdotcom.png",
+    "link":"https://www.football.com/",
+  },
+  "ginjabet":{
+    "icon":"https://oddsplug.com/bucket/bookmakers/ginjabet.png",
+    "link":"https://www.ginjabet.com/",
   }
 }
 
 export const ourBookmakers = [
+  {
+    folder:"_1win",
+    name:"1Win",
+    icon:"https://oddsplug.com/bucket/bookmakers/_1win.png",
+    link:"https://1win.ng/",
+    status:1
+  },
+  {
+    folder:"betgr8",
+    name:"Betgr8",
+    icon:"https://oddsplug.com/bucket/bookmakers/betgr8.png",
+    link:"https://betgr8.com/",
+    status:1
+  },
+  {
+    folder:"betway",
+    name:"Betway",
+    icon:"https://oddsplug.com/bucket/bookmakers/betway.png",
+    link:"https://betway.com/",
+    status:1
+  },
+  {
+    folder:"footballdotcom",
+    name:"Football.com",
+    icon:"https://oddsplug.com/bucket/bookmakers/footballdotcom.png",
+    link:"https://www.football.com/",
+    status:1
+  },
+  {
+    folder:"ginjabet",
+    name:"Ginjabet",
+    icon:"https://oddsplug.com/bucket/bookmakers/ginjabet.png",
+    link:"https://www.ginjabet.com/",
+    status:1
+  },
   {
     folder:"bet9ja",
     name:"Bet9ja",
@@ -951,10 +1006,15 @@ export const formatArbitragesForWebView = (arbitrages, marketsDefinition) => {
     arb.startAtTimestamp = Number(arb.startAt);
     arb.startAt = momentTZ.unix(arb.startAt).tz(userTimezone).format('D, MMM HH:mm');
     arb.bookmakers =  typeof arb.bookmakers === "string"?JSON.parse(arb.bookmakers):arb.bookmakers
-    arb.market = marketsDefinition[arb.marketCode]
+    // A market or bookmaker that is not defined yet (for example a new bookmaker) must not break the whole list
+    arb.market = marketsDefinition?.[arb.marketCode]
+    if(!arb.market){
+      logger.error(`No market definition for "${arb.marketCode}" (${arb.sport}) in arbitrage ${arb.arbId}`)
+      arb.market = {name: arb.marketCode}
+    }
     arb.bookmakers = arb.bookmakers.map(bookmaker => {
       bookmaker.teams = bookmaker.home+" vs "+bookmaker.away
-      bookmaker.icon = scannedBookmakers[bookmaker.bookmaker.toLowerCase()]["icon"]
+      bookmaker.icon = scannedBookmakers[bookmaker.bookmaker.toLowerCase()]?.["icon"] ?? ""
       bookmaker.market = bookmaker.market in marketKeys?marketKeys[bookmaker.market]:bookmaker.market
       return bookmaker
     })

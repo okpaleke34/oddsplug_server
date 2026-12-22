@@ -13,6 +13,7 @@ import UserService from '../services/user-detail.service';
 import UtilityService from '../services/utility.service';
 import SubscriptionService from '../services/subscription.service';
 import UserSettingService from '../services/user-setting.service';
+import ArbitrageService from '../services/arbitrage.service';
 
 
 export const getActivePlans = async (req: Request, res: Response) => {
@@ -337,7 +338,57 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
     if(users.length == 1){
       profile = users[0]
     }
-    res.status(200).json({"status":true,data:{recentBets:userBets,settings,activeSubscriptions:activeSubscriptions, profile }});
+
+    // ---- Overview for the dashboard cards. A failure here must not hide the old fields above.
+    let overview: any = null
+    try {
+      const auth: any = req.auth
+      const userSettings: any = settings
+      const subscriptionSummary = await subscriptionService.getDashboardSummary(authId)
+      const startsAt = subscriptionSummary.current?.startsAt ? new Date(subscriptionSummary.current.startsAt) : null
+      const timezone = typeof userSettings?.timezone === 'string' ? userSettings.timezone : 'Africa/Lagos'
+      const profit = await userBetService.getProfitOverview(authId, timezone, startsAt)
+
+      const myBookmakers: string[] = Array.isArray(userSettings?.bookmakers) ? userSettings.bookmakers : []
+      const mySports: string[] = Array.isArray(userSettings?.sports) ? userSettings.sports : []
+      const live = await new ArbitrageService().getLiveSummary(mySports, myBookmakers)
+
+      const email = (auth?.verifications ?? []).find((v: any) => v.type === 'email')
+      const devices: any[] = Array.isArray(auth?.devices) ? auth.devices : []
+      const detail: any = profile
+      const alertAt = Number(userSettings?.arbitrageAlert)
+      overview = {
+        subscription: subscriptionSummary,
+        profit,
+        live,
+        filters: {
+          alertAt: Number.isFinite(alertAt) && alertAt < 100 ? alertAt : null, // 100 is how "Off" is saved
+          oddType: userSettings?.oddType ?? 'decimal',
+          timezone,
+          bookmakers: { selected: myBookmakers.length, total: ourBookmakers.length, off: ourBookmakers.map(b => b.name).filter(n => !myBookmakers.includes(n)) },
+          sports: { selected: mySports.length, total: ourSports.length, off: ourSports.map(x => x.name).filter(n => !mySports.includes(n)) },
+        },
+        setup: {
+          emailVerified: email?.verifiedOn instanceof Date,
+          email: auth?.email ?? null,
+          telegramConnected: !!auth?.telegramChatId,
+          pushEnabled: devices.some(d => d?.status !== 0 && d?.notificationSubscription),
+          profileComplete: !!(detail?.firstName && detail?.lastName && (detail?.country || detail?.address?.country)),
+        },
+        account: {
+          username: auth?.username,
+          memberSince: auth?.createdAt ?? null,
+          devices: devices
+            .map(d => ({ browser: d?.browser, type: d?.type, location: d?.location, lastLogin: d?.lastLogin, active: d?.status !== 0 }))
+            .sort((a, b) => new Date(b.lastLogin ?? 0).getTime() - new Date(a.lastLogin ?? 0).getTime())
+            .slice(0, 5),
+        },
+      }
+    }
+    catch (error: any) {
+      logger.error(`Dashboard overview failed: ${error.message}`)
+    }
+    res.status(200).json({"status":true,data:{recentBets:userBets,settings,activeSubscriptions:activeSubscriptions, profile, overview }});
 
   }
   catch (error: any) {

@@ -1,6 +1,10 @@
 import db from '../infrastructure/index';
 import { IUserBet,IUserBetOptional } from '../infrastructure/mongodb/models/user-bet.model';
+import mongoose from 'mongoose';
+import momentTZ from 'moment-timezone';
 
+
+export type ProfitTotals = { bets: number; staked: number; profit: number; percentage: number };
 
 export default class UserBetService {
 
@@ -97,6 +101,65 @@ export default class UserBetService {
       }
     ]);
     return results;
+  }
+
+
+  /**
+   * Expected profit of the bets a user tracked in the calculator, for the account dashboard.
+   * Profit of one bet = the smallest return among its outcomes - everything staked, which is
+   * what the user is sure to make if both bets are placed at the saved odds. It is NOT a record
+   * of results: the system does not know if the bets were placed.
+   */
+  public async getProfitOverview(authId: any, timezone: string, subscriptionStart?: Date | null, days = 30): Promise<{
+    total: ProfitTotals; last7Days: ProfitTotals; last30Days: ProfitTotals; sinceSubscription: ProfitTotals | null;
+    daily: { date: string; profit: number; bets: number }[];
+  }> {
+    let zone = typeof timezone === 'string' && momentTZ.tz.zone(timezone) ? timezone : 'Africa/Lagos';
+    const now = new Date();
+    const ago = (n: number) => new Date(now.getTime() - n * 86400000);
+    const sums = { $group: { _id: null, bets: { $sum: 1 }, staked: { $sum: '$stake' }, profit: { $sum: '$profit' } } };
+    const facets: any = {
+      total: [sums],
+      last7Days: [{ $match: { createdAt: { $gte: ago(7) } } }, sums],
+      last30Days: [{ $match: { createdAt: { $gte: ago(30) } } }, sums],
+      daily: [
+        { $match: { createdAt: { $gte: ago(days + 1) } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: zone } }, profit: { $sum: '$profit' }, bets: { $sum: 1 } } },
+      ],
+    };
+    if (subscriptionStart) facets.sinceSubscription = [{ $match: { createdAt: { $gte: subscriptionStart } } }, sums];
+
+    const wagers = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $ifNull: ['$$c.wager', 0] } } };
+    const returns = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $multiply: [{ $ifNull: ['$$c.odd', 0] }, { $ifNull: ['$$c.wager', 0] }] } } };
+    const [result] = await this.getAggregate([
+      { $match: { authId: new mongoose.Types.ObjectId(String(authId)), status: 1 } },
+      { $addFields: { stake: { $sum: wagers }, minReturn: { $min: returns } } },
+      { $addFields: { profit: { $subtract: [{ $ifNull: ['$minReturn', 0] }, '$stake'] } } },
+      { $facet: facets },
+    ]) as any[];
+
+    const totals = (rows: any[] | undefined): ProfitTotals => {
+      const row = rows?.[0];
+      const staked = row?.staked ?? 0;
+      const profit = row?.profit ?? 0;
+      return { bets: row?.bets ?? 0, staked, profit, percentage: staked > 0 ? (profit / staked) * 100 : 0 };
+    };
+
+    // one entry for each of the last `days` days, also the days without bets, oldest first
+    const byDay = new Map<string, any>((result?.daily ?? []).map((d: any) => [d._id, d]));
+    const daily: { date: string; profit: number; bets: number }[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const date = momentTZ(now).tz(zone).subtract(i, 'days').format('YYYY-MM-DD');
+      const found = byDay.get(date);
+      daily.push({ date, profit: found?.profit ?? 0, bets: found?.bets ?? 0 });
+    }
+    return {
+      total: totals(result?.total),
+      last7Days: totals(result?.last7Days),
+      last30Days: totals(result?.last30Days),
+      sinceSubscription: subscriptionStart ? totals(result?.sinceSubscription) : null,
+      daily,
+    };
   }
 
   public async getBetHistories(filter: IUserBetOptional, limit: number): Promise<any> {

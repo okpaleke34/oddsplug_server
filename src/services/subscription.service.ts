@@ -1,5 +1,6 @@
 import db from '../infrastructure/index';
 import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import { ISubscription,ISubscriptionOptional } from '../infrastructure/mongodb/models/subscription.model';
 import { IPlan,IPlanOptional } from '../infrastructure/mongodb/models/plan.model';
 import { IResponse, IUserDTO } from '../types/global';
@@ -73,6 +74,33 @@ export default class SubscriptionService {
 
   public async getAggregate(aggregate: any): Promise<ISubscription[]> {
     return db.subscription.findByAggregate(aggregate);
+  }
+
+  /** The running plan (with its start and end), and what the user has paid so far, for the dashboard. */
+  public async getDashboardSummary(authId: any): Promise<{ current: any | null; payments: number; paid: Record<string, number> }> {
+    const rows = await db.subscription.findByAggregate([
+      { $match: { authId: new mongoose.Types.ObjectId(String(authId)), status: 1 } },
+      { $sort: { endDate: -1 } },
+      { $limit: 200 },
+      { $lookup: { from: 'plans', localField: 'planId', foreignField: '_id', as: 'plan' } },
+      { $unwind: { path: '$plan', preserveNullAndEmptyArrays: true } },
+    ]) as any[];
+    const now = new Date();
+    const running = rows.find((r) => new Date(r.endDate) >= now);
+    const paid: Record<string, number> = {};
+    for (const r of rows) paid[r.currency] = (paid[r.currency] ?? 0) + (Number(r.amount) || 0);
+    return {
+      current: running ? {
+        plan: running.plan?.name ?? 'Plan',
+        startsAt: running.startDate,
+        expiresAt: running.endDate,
+        amount: running.amount,
+        currency: running.currency,
+        paymentMethod: running.paymentMethod,
+      } : null,
+      payments: rows.length,
+      paid,
+    };
   }
 
   public async getActiveSubscription(filter: ISubscriptionOptional): Promise<IActiveSubscription[]> {

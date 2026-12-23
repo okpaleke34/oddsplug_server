@@ -85,6 +85,18 @@ export const sendTestPush = async (authId: any) => {
 
 // Push for a new (or returning) arbitrage. Whether a user gets it is decided by their own alert rules,
 // so it is not held back by the 2% Telegram level; 1xBet arbitrages are still never announced.
+// The home page already lists arbitrages by sport and game type; `arb` tells it which one to show first
+export const arbitrageLink = (arb: any) => {
+    const params = new URLSearchParams({
+        sport: String(arb.sport),
+        type: String(arb.gameType).toLowerCase(),
+        arb: String(arb.arbId),
+        utm_source: "push",
+        utm_medium: "notification",
+    })
+    return `https://oddsplug.com/?${params.toString()}`
+}
+
 const pushArbitrage = async (arb: any) => {
     const title = `${arb.arbPercentage}% ${arb.sport} arbitrage`
     const names = arb.bookmakers.map((b: any) => b.bookmaker).join(" + ")
@@ -95,7 +107,7 @@ const pushArbitrage = async (arb: any) => {
         gameType: arb.gameType,
         startAt: arb.startAtTimestamp ?? arb.startAt,
         bookmakers: arb.bookmakers,
-    }, "https://oddsplug.com/?utm_source=push&utm_medium=notification")
+    }, arbitrageLink(arb))
 }
 
 export const sendNotification = async (req: Request, res: Response)=>{
@@ -559,7 +571,10 @@ export const sendTelegramMessage = async (req: Request, res: Response)=>{
         const data = JSON.parse(req.body.data)
         const {chatId, message} = data
         const bot = new TelegramBot(config.telegramBotToken);
-        const result = await bot.sendMessage(chatId, JSON.stringify(message));
+        // Send text as it is: JSON.stringify on a string adds quotes and turns line breaks into "\n".
+        // Telegram refuses more than 4096 characters in one message, so cut a very long one.
+        const text = typeof message === "string" ? message : JSON.stringify(message, null, 2)
+        const result = await bot.sendMessage(chatId, text.length > 4096 ? `${text.slice(0, 4090)}\n…` : text);
         if(result){
             res.send({status:true,message:"Telegram message sent successfully"})
         }

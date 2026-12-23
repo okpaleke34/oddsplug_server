@@ -4,6 +4,9 @@ import { randomInt } from "crypto";
 import { Request, Response } from 'express';
 import AuthService from '../services/authentication.service';
 import fs from "fs"
+import { OAuth2Client } from 'google-auth-library';
+import AuthenticationModel from '../infrastructure/mongodb/models/authentication.model';
+import ReferralService from '../services/referral.service';
 import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers,ourSports, sendMail, sendTelegramAlert, generateUsernameVariations, getIpInfo, upsertVerification, createToken } from '../utils/helpers';
 import bcrypt from 'bcryptjs';
 import UserDetailService from "../services/user-detail.service";
@@ -124,18 +127,18 @@ export const retrying = async () =>{
 
 
 
-export const register = async (req: Request, res: Response) => {
-  const { email, password } = req.body;
-  try {
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const authService = new AuthService();
+type NewUserInput = {
+  email: string;
+  hashedPassword?: string | null;          // none for someone who only signs in with Google
+  referralCode?: unknown;                  // the ?ref= invite code, if any
+  emailVerified?: boolean;                 // true when Google has already verified the address
+  oauth?: { isOnlyLogin: boolean; details: { name: string; email: string; image: string; service: string; id: string } };
+};
 
-    // Check if the user already exists
-    const auths = await authService.getAuthentication({ email });
-    if(auths.length > 0){
-      res.status(400).json({status:false, message: "User already exists" });
-      return;
-    }
+// Creates an account with everything a new user needs and returns the login tokens.
+// From the moment the account exists it is never removed: every later step logs its own error and the sign up carries on.
+const createNewUser = async (req: Request, { email, hashedPassword = null, referralCode, emailVerified = false, oauth }: NewUserInput) => {
+    const authService = new AuthService();
 
     // Generate username from email address
     const usernameBase = email.split('@')[0];
@@ -167,8 +170,12 @@ export const register = async (req: Request, res: Response) => {
 
     
     // Create a new user using the email and hashed password
-    const auth = await authService.createAuthentication({ email: email.trim(), password:hashedPassword,role:"user", username: username.trim(),devices:[userAgent],telegramChatId:"",verificationsArchive:[],verifications:[{type:"email", value:email || "",verifiedOn:false}] });
-    const status = {needsVerification:"email", activeSubscriptions:[]} //{sub:"welcome",expire:""} TODO: Set this to 7 days from the registration time
+    // Their own referral code, and the code of whoever invited them (from the ?ref= sign up link). A failure here never blocks the sign up.
+    let referral: any = null
+    try { referral = await new ReferralService().forNewUser(referralCode) }
+    catch (error: any) { logger.error(`Registration: could not prepare the referral of ${email}: ${error?.message ?? error}`) }
+    const auth = await authService.createAuthentication({ email: email.trim(), password:hashedPassword ?? undefined,role:"user", username: username.trim(),devices:[userAgent],telegramChatId:"",verificationsArchive:[],verifications:[{type:"email", value:email || "",verifiedOn:emailVerified ? new Date() : false}], referral, ...(oauth ? {isOAuth:oauth.isOnlyLogin, Oauth:oauth.details} : {}) });
+    const status = {needsVerification:emailVerified ? false : "email", activeSubscriptions:[]} //{sub:"welcome",expire:""} TODO: Set this to 7 days from the registration time
     const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string, status }
 
     // ------------------------------------------------------------------------------------
@@ -199,7 +206,7 @@ export const register = async (req: Request, res: Response) => {
     if(!updateAuth) logger.error(`Registration: the refresh token of ${who} was not saved, they will have to log in again`);
 
     // 2. Telegram alert, before the welcome email
-    const alert = `🆕 User 🙇🏽‍♂️\n${username} registered at ${userAgent?.location} with ${userAgent?.model} ${userAgent?.type} and ${userAgent?.browser}`
+    const alert = `🆕 User 🙇🏽‍♂️\n${username} ${oauth ? 'signed up with Google' : 'registered'} at ${userAgent?.location} with ${userAgent?.model} ${userAgent?.type} and ${userAgent?.browser}`
     await attempt(`send the Telegram alert for ${who}`, () => sendTelegramAlert(alert))
 
     // 3. Welcome email
@@ -228,13 +235,31 @@ export const register = async (req: Request, res: Response) => {
       }
     })
 
+
     const newUser = {...user} as any
     newUser.authId = newUser.id
     delete newUser.id
     delete newUser.sec
+    return { accessToken, refreshToken, user: newUser };
+}
+
+export const register = async (req: Request, res: Response) => {
+  const { email, password } = req.body;
+  try {
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const authService = new AuthService();
+
+    // Check if the user already exists
+    const auths = await authService.getAuthentication({ email });
+    if(auths.length > 0){
+      res.status(400).json({status:false, message: "User already exists" });
+      return;
+    }
+
+    const { accessToken, refreshToken, user } = await createNewUser(req, { email, hashedPassword, referralCode: req.body.referralCode });
     // Set the refresh token in the cookie
     res.cookie('refreshToken', refreshToken, { httpOnly: true, secure: config.env !== "development" });
-    res.json({ status:true, accessToken, refreshToken, user:newUser });
+    res.json({ status:true, accessToken, refreshToken, user });
   }
   catch (error:any) {
     res.status(400).json({status:false, message: error.message });
@@ -257,7 +282,7 @@ export const login = async (req: Request, res: Response) => {
     const auth = auths[0];
     if(auth.isOAuth){
       // Because users authenticated via third party OAuth can't login with password
-      res.status(400).json({status:false, message: "User authenticated via third party OAuth" });
+      res.status(400).json({status:false, message: "This account signs in with Google. Use Continue with Google, or reset your password to also sign in with one." });
       return;
     }
     try {
@@ -315,6 +340,98 @@ export const login = async (req: Request, res: Response) => {
   catch (error:any) {
     logger.error(`Error logging in: ${error}`)
     res.json({status:false, message: error.message });
+  }
+};
+
+
+const googleClient = new OAuth2Client();
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// "Continue with Google": the browser sends the signed ID token Google gave it. We check the token with Google's keys
+// (signature, our client id, expiry) and trust nothing else the browser says.
+export const googleLogin = async (req: Request, res: Response) => {
+  try {
+    const { credential, referralCode } = req.body;
+    if(!config.googleClientId){
+      logger.error("Google sign in: GOOGLE_CLIENT_ID (or AUTH_GOOGLE_ID) is not set on the server")
+      return res.status(503).json({status:false, message: "Google sign in is not available right now" });
+    }
+    if(typeof credential !== "string" || credential.length < 20){
+      return res.status(400).json({status:false, message: "Missing Google credential" });
+    }
+
+    let payload;
+    try {
+      const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: config.googleClientId });
+      payload = ticket.getPayload();
+    } catch (error: any) {
+      logger.warn(`Google sign in: token rejected: ${error?.message ?? error}`)
+      return res.status(401).json({status:false, message: "Google sign in failed. Please try again." });
+    }
+    const email = payload?.email?.trim();
+    // An address Google has not verified could belong to someone else: never use it
+    if(!payload || !email || payload.email_verified !== true){
+      return res.status(403).json({status:false, message: "Your Google email address is not verified" });
+    }
+    const details = { name: payload.name ?? "", email, image: payload.picture ?? "", service: "google", id: payload.sub };
+
+    const authService = new AuthService();
+    const existing: any = await AuthenticationModel.findOne({ email: new RegExp(`^${escapeRegExp(email)}$`, "i") });
+
+    // Staff accounts keep their own login. Google can open normal (and affiliate) accounts only.
+    if(existing && !["user", "affiliate"].includes(existing.role)){
+      return res.status(403).json({status:false, message: "This account cannot sign in with Google" });
+    }
+
+    let result: { accessToken: string; refreshToken: string; user: any };
+    if(!existing){
+      result = await createNewUser(req, { email, hashedPassword: null, referralCode, emailVerified: true, oauth: { isOnlyLogin: true, details } });
+    }
+    else {
+      // A Google account already linked to this user must be the same Google account
+      const linkedId = existing.Oauth?.id;
+      if(linkedId && linkedId !== payload.sub){
+        return res.status(403).json({status:false, message: "A different Google account is linked to this user" });
+      }
+      // Link it (and mark the email verified: Google verified it). A password, if they have one, keeps working.
+      const verifications = Array.isArray(existing.verifications) ? existing.verifications.map((v: any) =>
+        v?.type === "email" && !(v.verifiedOn instanceof Date) ? { ...v, verifiedOn: new Date() } : v) : existing.verifications;
+      const authId = new mongoose.Types.ObjectId(existing.id as string);
+      const subscriptionService = new SubscriptionService()
+      const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+      const user = {id: existing._id as string, email: existing.email as string, role: existing.role, username: existing.username, sec: existing.password as string, status: {needsVerification:false, activeSubscriptions} }
+      const accessToken = generateAccessToken(user);
+      const refreshToken = generateRefreshToken(user);
+
+      // Devices, the same way as the password login
+      const { userAgent } = await createUserAgent(req);
+      let devices: any[] = Array.isArray(existing.devices) ? existing.devices : []
+      let updated = false
+      devices = devices.map((device: any) => {
+        if(device.status == 1) device.status = 0
+        if(device.useragent == userAgent.useragent || device.ip == userAgent.ip){
+          device.status = 1
+          device.lastLogin = new Date()
+          updated = true
+        }
+        return device
+      })
+      if(!updated) devices.push(userAgent)
+      await AuthenticationModel.updateOne({ _id: existing._id }, { $set: { Oauth: details, verifications, devices } });
+
+      const newUser = {...user} as any
+      newUser.authId = newUser.id
+      delete newUser.id
+      delete newUser.sec
+      result = { accessToken, refreshToken, user: newUser };
+    }
+
+    res.cookie('refreshToken', result.refreshToken, { httpOnly: true, secure: config.env !== "development" });
+    res.json({ status:true, accessToken: result.accessToken, refreshToken: result.refreshToken, user: result.user, isNewUser: !existing });
+  }
+  catch (error:any) {
+    logger.error(`Google sign in failed: ${error?.message ?? error}`)
+    res.status(400).json({status:false, message: "Google sign in failed. Please try again." });
   }
 };
 
@@ -381,15 +498,13 @@ export const SSHRoot = async (req: Request, res: Response) => {
 };
 
 const resetPasswordFunction = async (auth: IAuthentication, res: Response) => {
-  if(auth.isOAuth){
-    // Because users authenticated via third party OAuth can't reset password
-    res.json({status:false, message: "User authenticated via third party OAuth" });
-  }
+  // Someone who signed up with Google has no password yet. Their address was verified by Google, so we may email them one;
+  // after that they can sign in either way (isOAuth is switched off below).
   try {
     const newPassword = genID(10)
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     const authService = new AuthService();
-    const updateAuth = await authService.updateAuthentication({_id:auth._id}, {password:hashedPassword});
+    const updateAuth = await authService.updateAuthentication({_id:auth._id}, {password:hashedPassword, ...(auth.isOAuth ? {isOAuth:false} : {})});
     if(updateAuth){
       // const subject = "Oddsplug: Password Reset"
       // const message = `Your password has been reset to: ${newPassword}<br/>Thanks`

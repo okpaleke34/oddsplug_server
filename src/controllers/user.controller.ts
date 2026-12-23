@@ -14,6 +14,7 @@ import UtilityService from '../services/utility.service';
 import SubscriptionService from '../services/subscription.service';
 import UserSettingService from '../services/user-setting.service';
 import ArbitrageService from '../services/arbitrage.service';
+import ReferralService from '../services/referral.service';
 import { sanitizeAlertRules, MAX_ALERT_RULES } from '../utils/alert-rules';
 import { sendTestPush } from './bot.controller';
 
@@ -359,7 +360,11 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       const devices: any[] = Array.isArray(auth?.devices) ? auth.devices : []
       const detail: any = profile
       const alertAt = Number(userSettings?.arbitrageAlert)
+      let referral: any = null
+      try { referral = await new ReferralService().overview(authId) }
+      catch (error: any) { logger.error(`Dashboard referral failed: ${error.message}`) }
       overview = {
+        referral,
         subscription: subscriptionSummary,
         profit,
         live,
@@ -592,10 +597,15 @@ export const pay4Subscription = async (req: AuthRequest, res: Response) => {
     endDate.setDate(startDate.getDate() + Number(subscribe.plan.durationInDays));
     const newSubscription = {authId:auth._id, planId:new mongoose.Types.ObjectId(subscribe.plan._id), amount:subscribe.plan.amount, currency:subscribe.plan.currency, startDate, endDate, transactionId:subscribe.transactionId, paymentMethod:subscribe.paymentMethod, paymentDate:startDate, status:subscribe.isSuccessful?1:-2,IPAddress:userAgent.ip,transactionData:subscribe.transactionData }
     const subscriptionService = new SubscriptionService()
-    const createSubscription = subscriptionService.createSubscription(newSubscription)
+    const createSubscription = await subscriptionService.createSubscription(newSubscription)
     if(createSubscription){
       const alert = `💰New subscription 🤑\n User paid ${subscribe.plan.currency}${subscribe.plan.amount} using ${subscribe.paymentMethod}`
       await sendTelegramAlert(alert)
+      // The first paid plan of an invited user gives their inviter free days (never fails the payment)
+      const reward = await new ReferralService().rewardInviter(auth._id, { _id: createSubscription._id, planId: newSubscription.planId, currency: newSubscription.currency, amount: Number(newSubscription.amount), status: newSubscription.status })
+      if(reward){
+        try { await sendTelegramAlert(`🎁 Referral reward\n ${reward.inviter} got ${reward.days} free days`) } catch {}
+      }
       return res.status(200).json({"status":true,message:"Subscription registration successfully",data:createSubscription});
     }
     return res.status(500).json({"status":false,  message: "Failed to register subscription" });

@@ -98,7 +98,7 @@ export default class SubscriptionService {
         currency: running.currency,
         paymentMethod: running.paymentMethod,
       } : null,
-      payments: rows.length,
+      payments: rows.filter((r) => r.paymentMethod !== 'referral').length, // free referral days are not payments
       paid,
     };
   }

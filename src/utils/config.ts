@@ -29,6 +29,8 @@ const config = {
         public: process.env.VAPID_PUBLIC_KEY || "",
         private: process.env.VAPID_PRIVATE_KEY || ""
     },
+    // OAuth client id used for "Continue with Google" (the same client id the website uses, it is public)
+    googleClientId: process.env.GOOGLE_CLIENT_ID || process.env.AUTH_GOOGLE_ID || "",
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",
     telegramAlertBot: process.env.TELEGRAM_ODDSPLUGALERT_BOT_TOKEN || "",
     telegramCEOChatID: process.env.TELEGRAM_CEO_CHAT_ID || "",

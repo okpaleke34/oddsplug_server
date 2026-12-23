@@ -796,7 +796,11 @@ export const subscribe2Notification = async (req: AuthRequest, res: Response)=>{
 
     // Update the  user setting
     const userSettingService = new UserSettingService()
-    const updateUserSett = await userSettingService.updateUserSetting({authId:auth.id},{arbitrageAlert:parseFloat(arbitrageAlert)})
+    // Only change the alert level when one was sent (parseFloat of nothing would save NaN)
+    const level = parseFloat(arbitrageAlert)
+    if(Number.isFinite(level)){
+      await userSettingService.updateUserSetting({authId:auth.id},{arbitrageAlert:level})
+    }
 
 
     res.status(200).json({status: true, message:"successfully updated the arbitrage alert"});

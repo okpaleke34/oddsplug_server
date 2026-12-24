@@ -2,6 +2,11 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const minutes = (value: string | undefined, fallback: number) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
 const config = {
     port: process.env.PORT || 4001,
     env: process.env.NODE_ENV || 'development',
@@ -29,6 +34,13 @@ const config = {
         public: process.env.VAPID_PUBLIC_KEY || "",
         private: process.env.VAPID_PRIVATE_KEY || ""
     },
+    // Active arbitrages no scan has touched for this long are expired by the stale job
+    arbStale: {
+        prematchMinutes: minutes(process.env.ARB_STALE_PREMATCH_MINUTES, 30),
+        liveMinutes: minutes(process.env.ARB_STALE_LIVE_MINUTES, 3),
+    },
+    // Secret the scanner sends in the `robot` cookie. Set BOT_COOKIE_SECRET in .env (for example: openssl rand -hex 32)
+    botCookieSecret: process.env.BOT_COOKIE_SECRET || "",
     // OAuth client id used for "Continue with Google" (the same client id the website uses, it is public)
     googleClientId: process.env.GOOGLE_CLIENT_ID || process.env.AUTH_GOOGLE_ID || "",
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",

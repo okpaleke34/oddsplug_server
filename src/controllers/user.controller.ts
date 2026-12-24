@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import SupportService from '../services/support.service';
+import { validTimezone } from '../utils/helpers';
+import { currencyOfSettings, validCurrency, DEFAULT_CURRENCY } from '../utils/currency';
 import { cloneBookmakers, createUserAgent, generateAccessToken, generateRefreshToken, ourBookmakers, ourSports, sendTelegramAlert } from '../utils/helpers';
 import logger from '../utils/logger';
 import RecommendationService from '../services/recommendation.service';
@@ -15,6 +17,7 @@ import SubscriptionService from '../services/subscription.service';
 import UserSettingService from '../services/user-setting.service';
 import ArbitrageService from '../services/arbitrage.service';
 import ReferralService from '../services/referral.service';
+import { SORT_OPTIONS } from './bet.controller';
 import { sanitizeAlertRules, MAX_ALERT_RULES } from '../utils/alert-rules';
 import { sendTestPush } from './bot.controller';
 
@@ -183,8 +186,11 @@ export const saveBet = async (req: AuthRequest, res: Response) => {
     }
   
     const authId = req.auth?._id
+    // The currency is the user's setting right now: saving stays one click, and the bet keeps it if they change it later
+    const [settings] = await new UserSettingService().getUserSetting({authId})
+    const currency = currencyOfSettings(settings)
     const userBetService = new UserBetService()
-    const createUserBet = await userBetService.createUserBet({authId,betId:new mongoose.Types.ObjectId(betId),betType,historyLength,calculatorValues})
+    const createUserBet = await userBetService.createUserBet({authId,betId:new mongoose.Types.ObjectId(betId),betType,historyLength,calculatorValues,currency})
     if(createUserBet){
       res.status(200).json({"status":true,message:"Bet saved successfully",data:createUserBet});      
     }
@@ -199,12 +205,16 @@ export const saveBet = async (req: AuthRequest, res: Response) => {
   }
 }
 
-function calculateDailyProfits(data) {
+// Totals count only bets in `currency` (the user's own); bets in other currencies are still listed and
+// their profit is summed per currency in otherCurrencies, never added to the main total
+function calculateDailyProfits(data, currency = DEFAULT_CURRENCY) {
   const monthData = {};
   const monthBets = {};
   let totalProfit = 0;
+  const otherCurrencies: Record<string, number> = {};
 
   data.forEach(doc => {
+    doc.currency = validCurrency(doc.currency) ?? DEFAULT_CURRENCY;
     const day = new Date(doc.createdAt).getUTCDate(); // get day of month (1-31)
     const wagers = doc.calculatorValues;
 
@@ -219,6 +229,11 @@ function calculateDailyProfits(data) {
 
     // Profit calculation
     const profit = parseFloat((winReturn - totalWager).toFixed(2));
+    if (doc.currency !== currency) {
+      otherCurrencies[doc.currency] = (otherCurrencies[doc.currency] ?? 0) + profit;
+      monthBets[day] = [...(monthBets[day] ?? []), doc];
+      return;
+    }
     totalProfit += profit;
 
     // Add to daily totals
@@ -235,7 +250,7 @@ function calculateDailyProfits(data) {
     monthData[day].type = monthData[day].profit >= 0 ? "profit" : "loss";
   });
 
-  return {monthData,monthBets, totalProfit};
+  return {monthData,monthBets, totalProfit, currency, otherCurrencies};
 }
 
 export const getMonthlyProfit = async (req: AuthRequest, res: Response) => {
@@ -244,7 +259,8 @@ export const getMonthlyProfit = async (req: AuthRequest, res: Response) => {
     const authId = req.auth?._id
     const userBetService = new UserBetService()
     const monthlyProfit = await userBetService.getMonthlyProfit({ authId }, Number(year), Number(month))
-    const profitData = calculateDailyProfits(monthlyProfit);
+    const [settings] = await new UserSettingService().getUserSetting({authId})
+    const profitData = calculateDailyProfits(monthlyProfit, currencyOfSettings(settings));
     // console.log( profitData );
 
     res.status(200).json({"status":true,data:profitData});
@@ -350,7 +366,8 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       const subscriptionSummary = await subscriptionService.getDashboardSummary(authId)
       const startsAt = subscriptionSummary.current?.startsAt ? new Date(subscriptionSummary.current.startsAt) : null
       const timezone = typeof userSettings?.timezone === 'string' ? userSettings.timezone : 'Africa/Lagos'
-      const profit = await userBetService.getProfitOverview(authId, timezone, startsAt)
+      const currency = currencyOfSettings(userSettings)
+      const profit = await userBetService.getProfitOverview(authId, timezone, startsAt, 30, currency)
 
       const myBookmakers: string[] = Array.isArray(userSettings?.bookmakers) ? userSettings.bookmakers : []
       const mySports: string[] = Array.isArray(userSettings?.sports) ? userSettings.sports : []
@@ -364,6 +381,7 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       try { referral = await new ReferralService().overview(authId) }
       catch (error: any) { logger.error(`Dashboard referral failed: ${error.message}`) }
       overview = {
+        currency, // amounts below are in this currency; bets in other currencies are in profit.otherCurrencies
         referral,
         subscription: subscriptionSummary,
         profit,
@@ -570,6 +588,9 @@ export const updateBetSettings = async (req: AuthRequest, res: Response) => {
   try {
     const settings = {...req.body};
     delete settings.alertRules // saved only through /alert-rules, which checks them
+    if ('sortBy' in settings && !SORT_OPTIONS.includes(settings.sortBy)) delete settings.sortBy // only a sort the page offers
+    if ('timezone' in settings && !validTimezone(settings.timezone)) delete settings.timezone // only a real time zone name
+    if ('currency' in settings) { const code = validCurrency(settings.currency); if (code) settings.currency = code; else delete settings.currency } // only a listed currency
     const authId = req.auth?._id
     const userSettingService = new UserSettingService()
     const updateSettings = await userSettingService.updateUserSetting({authId},{...settings})

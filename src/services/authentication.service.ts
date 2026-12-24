@@ -359,6 +359,7 @@ export default class AuthService {
       location: 'location',
       device_type: 'device_type',
       device_model: 'device_model',
+      source: 'source',
       registered_on: 'createdAt',
     };
     const sortField = sortFields[String(params.sortKey)] ?? 'createdAt';
@@ -378,13 +379,14 @@ export default class AuthService {
           location: '$_last.location',
           device_type: '$_last.type',
           device_model: '$_last.model',
+          source: { $ifNull: ['$referral.referralSource', 'unknown'] }, // how they found the site (set at sign up)
         },
       },
     ];
     if (search) {
       const re = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       pipeline.push({
-        $match: { $or: ['username', 'email', 'country', 'location', 'device_type', 'device_model'].map((f) => ({ [f]: re })) },
+        $match: { $or: ['username', 'email', 'country', 'location', 'device_type', 'device_model', 'source'].map((f) => ({ [f]: re })) },
       });
     }
     pipeline.push(
@@ -393,6 +395,31 @@ export default class AuthService {
     );
     const [result]: any[] = await this.getAggregate(pipeline);
     return { rows: result?.rows ?? [], total: result?.total?.[0]?.n ?? 0 };
+  }
+
+  /** How many accounts of a role came from each source (user invite, ads, social, search...), and the top campaigns. */
+  async sourceCounts(role = 'user'): Promise<{ sources: { source: string; users: number }[]; campaigns: { source: string; campaign: string; users: number }[] }> {
+    const [result]: any[] = await this.getAggregate([
+      { $match: { role: role === 'affiliate' ? 'affiliate' : 'user' } },
+      {
+        $facet: {
+          sources: [
+            { $group: { _id: { $ifNull: ['$referral.referralSource', 'unknown'] }, users: { $sum: 1 } } },
+            { $sort: { users: -1 } },
+          ],
+          campaigns: [
+            { $match: { 'referral.firstTouch.source': { $nin: [null, ''] } } },
+            { $group: { _id: { source: '$referral.firstTouch.source', campaign: { $ifNull: ['$referral.firstTouch.campaign', ''] } }, users: { $sum: 1 } } },
+            { $sort: { users: -1 } },
+            { $limit: 20 },
+          ],
+        },
+      },
+    ]);
+    return {
+      sources: (result?.sources ?? []).map((r: any) => ({ source: r._id, users: r.users })),
+      campaigns: (result?.campaigns ?? []).map((r: any) => ({ source: r._id.source, campaign: r._id.campaign, users: r.users })),
+    };
   }
 
   /** How many accounts of a role come from each country (most first). */

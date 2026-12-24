@@ -935,6 +935,17 @@ export const UsersCountries = async(req: Request, res: Response)=>{
   }
 }
 
+export const UsersSources = async(req: Request, res: Response)=>{
+  try{
+    const data = await new AuthService().sourceCounts(String(req.query.role ?? 'user'))
+    res.json({status:true, data})
+  }
+  catch(err){
+    logger.error(`Error in fetching users by source: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching users by source: ${err}`})
+  }
+}
+
 // ---- Administrators (root only) ----
 // The route only checks that the caller is some kind of admin, so every handler checks for root itself.
 const asRoot = async (req: Request, res: Response, work: (_caller: any, _service: AdministratorService) => Promise<unknown>) => {

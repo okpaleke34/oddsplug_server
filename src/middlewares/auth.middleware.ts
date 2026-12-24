@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 // import dotenv from 'dotenv';
 // import Auth from '../models/authModel';
@@ -29,16 +30,29 @@ export const protect = async (req: Request, res: Response, next: NextFunction) =
 };
 
 
-// export const botAuth = (req: Request,res: Response, next: NextFunction) =>{
-export const botAuth = (req,res, next) =>{
-    const {robot} = req.cookies
-    if(robot == "2+Aq0fr=^1GT*9B{=C£QXt-9wJm|NGY$j2"){
+// Bots (the scanner) prove who they are with a cookie named `robot` that holds BOT_COOKIE_SECRET from .env.
+// With no secret set, every bot request is refused (it never lets everyone in).
+let warnedNoBotSecret = false;
+const sameSecret = (given: unknown, expected: string) => {
+    if(typeof given !== "string") return false;
+    const a = Buffer.from(given);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b); // constant time, so the secret cannot be guessed from response times
+}
+
+export const botAuth = (req: Request, res: Response, next: NextFunction) =>{
+    if(!config.botCookieSecret){
+        if(!warnedNoBotSecret){
+            warnedNoBotSecret = true
+            logger.error("BOT_COOKIE_SECRET is not set: all bot requests are refused")
+        }
+        return res.status(404).json({message:"Not authenticated"});
+    }
+    if(sameSecret(req.cookies?.robot, config.botCookieSecret)){
         res.locals.bot = true
-        next()
+        return next()
     }
-    else{
-        res.status(404).json({message:"Not authenticated"});
-    }
+    res.status(404).json({message:"Not authenticated"});
 }
 
 export const authenticateUserToken = async (req, res, next) => {

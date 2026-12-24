@@ -40,6 +40,8 @@ export interface IArbitrage extends Document {
   history?: IHistory[];
   verified: number;
   status: number;
+  createdAt?: Date; // set by mongoose (timestamps)
+  updatedAt?: Date; // set by mongoose on every update, also when a scan only confirms the arbitrage
 }
 
 const arbitrageSchema: Schema = new Schema({
@@ -74,5 +76,10 @@ const arbitrageSchema: Schema = new Schema({
   } 
 }
 );
+
+// For the stale arbitrage job, which looks for active arbitrages by type and last update every minute
+arbitrageSchema.index({ status: 1, gameType: 1, updatedAt: 1 });
+// Arbitrages are looked up by arbId on every scan batch and every live update
+arbitrageSchema.index({ arbId: 1 });
 
 export default mongoose.model<IArbitrage>('arbitrage', arbitrageSchema);

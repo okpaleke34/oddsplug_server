@@ -17,6 +17,8 @@ export interface IUserSetting extends Document {
     timezone: string;
     country: string;
     alertRules: any[]; // push alert rules, see utils/alert-rules.ts
+    sortBy?: string; // the home page sort they chose (see SORT_OPTIONS in bet.controller)
+    currency?: string; // the currency they bet in (utils/currency.ts); saved on each bet
 }
 
 const userSettingSchema: Schema = new Schema({
@@ -29,7 +31,9 @@ const userSettingSchema: Schema = new Schema({
     sports: { type: Array, required: false },
     timezone: { type: Object, required: false },
     country: { type: Object, required: false },
-    alertRules: { type: Array, required: false, default: [] }
+    alertRules: { type: Array, required: false, default: [] },
+    sortBy: { type: String, required: false },
+    currency: { type: String, required: false }
 },
 { timestamps: true }
 );

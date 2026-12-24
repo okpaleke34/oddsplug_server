@@ -39,6 +39,7 @@ router.get("/administrators/:username",admin.AdministratorDetail);
 router.post("/administrators/set-role",admin.AdministratorSetRole);
 router.get("/users-list",admin.UsersList);
 router.get("/users-countries",admin.UsersCountries);
+router.get("/users-sources",admin.UsersSources);
 router.get("/user-page-info/:username",admin.UserPageInfo);
 
 router.get("/arbitrages-page-info",admin.arbitragesPageInfo);

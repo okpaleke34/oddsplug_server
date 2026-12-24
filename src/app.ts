@@ -17,6 +17,7 @@ import logRoutes from './routes/log.route';
 
 // import { Server as SocketIOServer} from 'socket.io';
 import { initSocket } from './utils/socket';
+import { startStaleArbitrageJob } from './services/arbitrage-expiry.service';
 import { startEmailProgressListener, startGlobalNotificationListener } from './consumers/progress.consumer';
 import http from 'http';
 import 'dotenv/config';
@@ -195,6 +196,8 @@ app.use((req, res, next) => {
 // app.listen(port, () => {
 server.listen(port,()=>{
   console.log(`listening to port ${port}`);
+  // Expire arbitrages no scan has touched for a while (ARB_STALE_PREMATCH_MINUTES / ARB_STALE_LIVE_MINUTES)
+  startStaleArbitrageJob(io);
 })
 
 

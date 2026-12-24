@@ -86,6 +86,7 @@ export default class UserBetService {
           historyLength: 1,
           calculatorValues: 1,
           status: 1,
+          currency: 1,
           createdAt: 1,
           updatedAt: 1,
           won: "$arbitrage.won",
@@ -110,30 +111,35 @@ export default class UserBetService {
    * what the user is sure to make if both bets are placed at the saved odds. It is NOT a record
    * of results: the system does not know if the bets were placed.
    */
-  public async getProfitOverview(authId: any, timezone: string, subscriptionStart?: Date | null, days = 30): Promise<{
+  public async getProfitOverview(authId: any, timezone: string, subscriptionStart?: Date | null, days = 30, currency = 'NGN'): Promise<{
     total: ProfitTotals; last7Days: ProfitTotals; last30Days: ProfitTotals; sinceSubscription: ProfitTotals | null;
     daily: { date: string; profit: number; bets: number }[];
+    currency: string; otherCurrencies: { currency: string; bets: number; staked: number; profit: number }[];
   }> {
     let zone = typeof timezone === 'string' && momentTZ.tz.zone(timezone) ? timezone : 'Africa/Lagos';
     const now = new Date();
     const ago = (n: number) => new Date(now.getTime() - n * 86400000);
     const sums = { $group: { _id: null, bets: { $sum: 1 }, staked: { $sum: '$stake' }, profit: { $sum: '$profit' } } };
+    // Figures are for bets in the user's currency; other currencies are summed apart and never mixed in
+    const mine = { $match: { cur: currency } };
     const facets: any = {
-      total: [sums],
-      last7Days: [{ $match: { createdAt: { $gte: ago(7) } } }, sums],
-      last30Days: [{ $match: { createdAt: { $gte: ago(30) } } }, sums],
+      total: [mine, sums],
+      last7Days: [mine, { $match: { createdAt: { $gte: ago(7) } } }, sums],
+      last30Days: [mine, { $match: { createdAt: { $gte: ago(30) } } }, sums],
+      others: [{ $match: { cur: { $ne: currency } } }, { $group: { _id: '$cur', bets: { $sum: 1 }, staked: { $sum: '$stake' }, profit: { $sum: '$profit' } } }],
       daily: [
+        mine,
         { $match: { createdAt: { $gte: ago(days + 1) } } },
         { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: zone } }, profit: { $sum: '$profit' }, bets: { $sum: 1 } } },
       ],
     };
-    if (subscriptionStart) facets.sinceSubscription = [{ $match: { createdAt: { $gte: subscriptionStart } } }, sums];
+    if (subscriptionStart) facets.sinceSubscription = [mine, { $match: { createdAt: { $gte: subscriptionStart } } }, sums];
 
     const wagers = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $ifNull: ['$$c.wager', 0] } } };
     const returns = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $multiply: [{ $ifNull: ['$$c.odd', 0] }, { $ifNull: ['$$c.wager', 0] }] } } };
     const [result] = await this.getAggregate([
       { $match: { authId: new mongoose.Types.ObjectId(String(authId)), status: 1 } },
-      { $addFields: { stake: { $sum: wagers }, minReturn: { $min: returns } } },
+      { $addFields: { stake: { $sum: wagers }, minReturn: { $min: returns }, cur: { $ifNull: ['$currency', 'NGN'] } } }, // old bets have no currency: naira
       { $addFields: { profit: { $subtract: [{ $ifNull: ['$minReturn', 0] }, '$stake'] } } },
       { $facet: facets },
     ]) as any[];
@@ -159,6 +165,8 @@ export default class UserBetService {
       last30Days: totals(result?.last30Days),
       sinceSubscription: subscriptionStart ? totals(result?.sinceSubscription) : null,
       daily,
+      currency,
+      otherCurrencies: (result?.others ?? []).map((o: any) => ({ currency: o._id, bets: o.bets, staked: o.staked, profit: o.profit })),
     };
   }
 
@@ -206,6 +214,7 @@ export default class UserBetService {
               calculatorValues: 1,
               status: 1,              
               createdAt: 1,
+              currency: { $ifNull: ['$currency', 'NGN'] }, // old bets have none: naira
               matchInfo: {
                   tournament: 1,
                   marketCode: 1,

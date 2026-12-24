@@ -9,6 +9,7 @@ import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
 import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
+import { expireAndAnnounce, noteMissingComparedBookmakers } from '../services/arbitrage-expiry.service';
 import ExclusionRuleService from '../services/exclusion-rule.service';
 
 
@@ -329,6 +330,9 @@ export const postArbitrages = async (req: Request, res: Response) => {
             return
         }
         const arbitrages: any[] = batch.arbitrages
+        if (!Array.isArray(batch.comparedBookmakers) || batch.comparedBookmakers.length === 0) {
+            noteMissingComparedBookmakers(sport) // logged at most every 10 minutes
+        }
 
         const io = res.locals.socket_io
         const emitTo = `${sport}-${gameType}`.toLowerCase()
@@ -448,17 +452,8 @@ export const postArbitrages = async (req: Request, res: Response) => {
             !keepIds.has(a.arbId) &&
             a.bookmakers.every((b) => compared.has(b.bookmaker.toLowerCase()))
         )
-        if (gone.length > 0) {
-            const modified = await arbitrageService.updateManyArbitrage(
-                { _id: { $in: gone.map((a) => a._id) } },
-                { status: -1, lastScanId: scanId }
-            )
-            counts.expired = modified ?? 0
-            // Same message as removeArbitrage: the browser expects a list of arbIds
-            const removed = { status: "remove", data: gone.map((a) => a.arbId) }
-            io.emit(emitTo, removed)
-            io.emit(emitAll, removed)
-        }
+        // Same update and browser message as the stale arbitrage job
+        counts.expired = await expireAndAnnounce(io, gone, { lastScanId: scanId })
 
         res.send({ status: true, message: "Batch processed", ...counts })
     } catch (err) {

@@ -1,10 +1,11 @@
 import { Request, Response } from 'express';
 import ArbitrageService from '../services/arbitrage.service';
 import logger from '../utils/logger';
-import {formatArbitragesForWebView, groupBySport, filterArbitragesByUserSettings, anonymizeData } from "../utils/helpers";
+import {formatArbitragesForWebView, groupBySport, filterArbitragesByUserSettings, anonymizeData, ourBookmakers, ourSports, validTimezone, DEFAULT_TIMEZONE } from "../utils/helpers";
 import UtilityService from '../services/utility.service';
 import { verifyAccessToken } from '../middlewares/auth.middleware';
 import mongoose from 'mongoose';
+import { currencyOfSettings, DEFAULT_CURRENCY } from '../utils/currency';
 import UserSettingService from '../services/user-setting.service';
 import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.model';
 
@@ -41,85 +42,103 @@ import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.mode
 
 
 
+// The sort orders the home page offers (saved per user in user_settings.sortBy)
+export const SORT_OPTIONS = ['day-percentage', 'percentage-desc', 'percentage-asc', 'date-desc', 'date-asc', 'scan-desc', 'scan-asc'];
+
+// The odds formats a user can choose in Bet Settings (the page converts the decimal odds it receives)
+const ODD_TYPES = ['decimal', 'american', 'fractional', 'probability'];
+
+type Viewer = { isLoggedIn: boolean; userSetting: IUserSetting | null; timezone: string; oddType: string; currency: string };
+
+// Who is asking: a logged-in user (with their settings) or a visitor
+const getViewer = async (req: Request): Promise<Viewer> => {
+  const token = req.headers.authorization?.split(' ')[1];
+  const user = await verifyAccessToken(token as string);
+  const authId = user?.user?.id;
+  // The browser sends its own time zone; it is used for visitors and for users who have not chosen one
+  const browserTimezone = validTimezone(req.body?.timezone);
+  if (!authId) return { isLoggedIn: false, userSetting: null, timezone: browserTimezone ?? DEFAULT_TIMEZONE, oddType: 'decimal', currency: DEFAULT_CURRENCY };
+  const [userSetting] = await new UserSettingService().getUserSetting({ authId: new mongoose.Types.ObjectId(authId as string) } as any);
+  const saved: any = userSetting ?? {};
+  return {
+    isLoggedIn: true,
+    userSetting: userSetting ?? null,
+    timezone: validTimezone(saved.timezone) ?? browserTimezone ?? DEFAULT_TIMEZONE,
+    oddType: ODD_TYPES.includes(saved.oddType) ? saved.oddType : 'decimal',
+    currency: currencyOfSettings(saved),
+  };
+};
+
+// Market definitions change rarely and are read for every list and every live update, so a copy is kept in memory:
+// a found dictionary for an hour (edits in the database show within the hour), a missing one for only a minute
+// (otherwise a sport added without its definitions would stay hidden from the list for the whole hour).
+// A server restart empties the copy.
+const FOUND_FOR_MS = 60 * 60_000;
+const MISSING_FOR_MS = 60_000;
+const definitionsCache = new Map<string, { at: number; data: any }>();
+const marketDefinitionsFor = async (sportName: string) => {
+  const name = `market_definition_${sportName}`.toLowerCase().replace(/ /g, "_");
+  const cached = definitionsCache.get(name);
+  if (cached && Date.now() - cached.at < (cached.data ? FOUND_FOR_MS : MISSING_FOR_MS)) return cached.data;
+  const found = await new UtilityService().getUtilityByName(name);
+  const data = found ? found.data : null;
+  definitionsCache.set(name, { at: Date.now(), data });
+  return data;
+};
+
+// Arbitrages exactly as this viewer may see them: market names added, then hidden details for visitors,
+// or the user's own sports, bookmakers and 1XBet clone for a logged-in user
+const prepareForViewer = async (arbitrages: any[], viewer: Viewer) => {
+  let ready: any[] = [];
+  const bySport: Record<string, any[]> = groupBySport(arbitrages);
+  for (const sportName of Object.keys(bySport)) {
+    const definitions = await marketDefinitionsFor(sportName);
+    if (definitions) ready = [...ready, ...formatArbitragesForWebView(bySport[sportName], definitions, viewer.timezone)];
+    else logger.error(`Market definitions not found on ${sportName}`);
+  }
+  if (!viewer.isLoggedIn) return anonymizeData(ready);
+  const s: any = viewer.userSetting;
+  // A user without settings sees everything (before this, it crashed the request)
+  return filterArbitragesByUserSettings(ready, {
+    bookmakers: Array.isArray(s?.bookmakers) ? s.bookmakers : ourBookmakers.map((b) => b.name),
+    sports: Array.isArray(s?.sports) ? s.sports : ourSports.map((x) => x.name),
+    clonedBookmakers: Array.isArray(s?.clonedBookmakers) ? s.clonedBookmakers : [],
+  });
+};
+
 export const fetchArbitrages = async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader && authHeader.split(' ')[1];
-    // console.log({  token });
-    // console.log(req.headers)
-    const user = await verifyAccessToken(token as string);
-    let authId = user?.user?.id;
-    let isUserLoggedIn = false;
-    let userSetting: null | IUserSetting = null;
-    if(authId){
-      isUserLoggedIn = true;
-      authId = new mongoose.Types.ObjectId(authId as string);
-      // console.log({ authId });
-      const userSettingService = new UserSettingService();
-      const usersSetting = await userSettingService.getUserSetting({authId});
-      if(usersSetting && usersSetting.length > 0){
-        userSetting = usersSetting[0];
-      }
-    } 
-    // if (user) {
-    //   console.log({ user });
-    // }
-    const {sport,gameType} = req.body;
-    const filter:any = {gameType,status:1}
-    if(sport != "All")
-      filter.sport = sport
-
-    // console.log({filter})
-    const arbitrageService = new ArbitrageService();
-    const activeArbitrages = await arbitrageService.getActiveArbitrages(filter);
-    const utilityService = new UtilityService();
-    let organizedArbitrages = {}
-    if(sport == "All"){
-      organizedArbitrages = groupBySport(activeArbitrages)
-    }
-    else{
-      organizedArbitrages = {[sport]:activeArbitrages}
-    }
-    let webReadyArbitrages:any[] = []
-    // Loop through the matches to put the market definitions on the arbitrages
-    // TODO: Make the market definition to be added while the arbitrage is being saved so that it will save time it will use to handle this part of code
-    for(const sportName in organizedArbitrages){
-      if (organizedArbitrages.hasOwnProperty(sportName)) {
-        const marketDefinitionName = `market_definition_${sportName}`.toLowerCase().replace(/ /g,"_")
-        // console.log(marketDefinitionName)
-        const marketDefinitions = await utilityService.getUtilityByName(marketDefinitionName);
-        if (marketDefinitions) {          
-          const sportWebReadyArbitrages = formatArbitragesForWebView(organizedArbitrages[sportName],marketDefinitions.data);
-          webReadyArbitrages = [...webReadyArbitrages,...sportWebReadyArbitrages]
-        }
-        else{
-          logger.error(`Market definitions not found on ${sportName}`)
-        }
-      }
-    }
-    // console.log({webReadyArbitrages})
-
-    if(!isUserLoggedIn){
-      webReadyArbitrages = anonymizeData(webReadyArbitrages);
-    }
-    else{
-      const {bookmakers, sports, clonedBookmakers} = userSetting as IUserSetting;
-
-      // const allowedFilter = {bookmakers:["22Bet",...bookmakers], sports:['Table Tennis'], clonedBookmakers}
-      // const filteredData = filterArbitragesByUserSettings(webReadyArbitrages, allowedFilter);
-      const filteredData = filterArbitragesByUserSettings(webReadyArbitrages, {bookmakers, sports, clonedBookmakers});
-      // const filteredData = filterArbitragesByUserSettings(webReadyArbitrages, {bookmakers:["22Bet",...bookmakers], sports, clonedBookmakers});
-      // console.log("Length of filtered data: ", filteredData.length);
-      // console.log("Length of original data: ", webReadyArbitrages.length);
-      // console.log(clonedBookmakers)
-      // console.log({userSetting,clonedBookmakers})
-      webReadyArbitrages = filteredData;
-    }
-
-    res.status(200).json({"status":true,data:webReadyArbitrages});
+    const viewer = await getViewer(req);
+    const { sport, gameType } = req.body;
+    const filter: any = { gameType, status: 1 };
+    if (sport != "All") filter.sport = sport;
+    const activeArbitrages = await new ArbitrageService().getActiveArbitrages(filter);
+    const data = await prepareForViewer(activeArbitrages, viewer);
+    const saved = (viewer.userSetting as any)?.sortBy;
+    res.status(200).json({ status: true, data, sortBy: SORT_OPTIONS.includes(saved) ? saved : null, timezone: viewer.timezone, oddType: viewer.oddType, currency: viewer.currency });
   }
   catch (error: any) {
     logger.error(error.message);
-    res.status(500).json({ message: error.message });    
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Live updates: the page receives arbIds over the socket and asks for them here, so what it shows is
+// prepared exactly like the list (the user's filters, clones, hidden details for visitors).
+// Ids that are not returned are no longer active or not for this viewer, and the page removes them.
+export const fetchArbitragesByIds = async (req: Request, res: Response) => {
+  try {
+    const ids = Array.isArray(req.body?.arbIds)
+      ? Array.from(new Set(req.body.arbIds.filter((id: unknown) => typeof id === "string" && id.length > 0 && id.length < 200))).slice(0, 200)
+      : [];
+    if (ids.length === 0) return res.status(200).json({ status: true, data: [] });
+    const viewer = await getViewer(req);
+    const activeArbitrages = await new ArbitrageService().getActiveArbitrages({ arbId: { $in: ids }, status: 1 });
+    const data = await prepareForViewer(activeArbitrages, viewer);
+    res.status(200).json({ status: true, data, timezone: viewer.timezone, oddType: viewer.oddType });
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({ message: error.message });
   }
 };

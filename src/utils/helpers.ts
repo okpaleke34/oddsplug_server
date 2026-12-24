@@ -996,11 +996,16 @@ export const getIdNameBySportName = (sportName:string) => {
 // export const marketKeys = marketKeys
 // export const scannedBookmakers = scannedBookmakers
 
-export const formatArbitragesForWebView = (arbitrages, marketsDefinition) => {
+// The time zone a match time is shown in: the viewer's (settings, or their browser), else Lagos
+export const DEFAULT_TIMEZONE = 'Africa/Lagos';
+export const validTimezone = (timezone: unknown) =>
+  typeof timezone === 'string' && timezone.length < 64 && !!momentTZ.tz.zone(timezone) ? timezone : null;
+
+export const formatArbitragesForWebView = (arbitrages, marketsDefinition, timezone: string = DEFAULT_TIMEZONE) => {
+  const userTimezone = validTimezone(timezone) ?? DEFAULT_TIMEZONE;
   const newArbitrages = arbitrages.map(arb => {
     arb = arb.dataValues || arb
     arb = JSON.parse(JSON.stringify(arb)) //clone object to avoid mutation
-    const userTimezone = 'Africa/Lagos'; //fetch from user settings
     arb.arbPercentage = parseFloat(arb.arbPercentage).toFixed(2)
     // Convert the timestamp to the specified timezone and format it
     arb.startAtTimestamp = Number(arb.startAt);

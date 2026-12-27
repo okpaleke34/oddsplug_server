@@ -3,6 +3,7 @@ import { authenticateUserToken } from '../middlewares/auth.middleware';
 import * as user from '../controllers/user.controller';
 import * as region from '../controllers/region.controller';
 import * as sport from '../controllers/sport.controller';
+import * as catalog from '../controllers/catalog.controller';
 import useragent from "express-useragent";
 
 const router = Router();
@@ -10,6 +11,7 @@ const router = Router();
 router.get("/plans",user.getActivePlans);
 router.get("/regions",region.listRegions); // public: regions, their bookmakers and prices
 router.get("/sports",sport.listSports); // public: the sports that are on
+router.get("/bookmaker-icons/:file",catalog.getBookmakerIcon); // public: uploaded bookmaker icons (<hash>.png)
 router.get("/recommendations",user.getRecommendations);
 router.get("/recommendation/:recommendationId",user.getRecommendation);
 router.post("/support",useragent.express(),user.submitSupport);

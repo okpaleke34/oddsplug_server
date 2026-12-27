@@ -48,6 +48,7 @@ router.get("/catalog",catalog.getCatalogAdmin);
 router.get("/sports",sport.listSportsAdmin);
 router.post("/sports",sport.postSport);
 router.post("/bookmakers",catalog.postBookmaker);
+router.post("/bookmaker-icons",catalog.postBookmakerIcon); // the body is limited by express.json() (100 KB)
 router.post("/regions",catalog.postRegion);
 router.post("/region-prices",catalog.postRegionPrices);
 router.get("/telegram/webhook",catalog.getTelegramWebhook);

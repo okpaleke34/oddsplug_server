@@ -5,6 +5,7 @@ import config from '../utils/config';
 import SubscriptionService from '../services/subscription.service';
 import { getCatalog, saveBookmaker, saveRegion, saveRegionPrices, priceFor, CatalogError } from '../services/catalog.service';
 import { telegramWebhookSecret } from './region.controller';
+import { iconFile, IconError, saveIcon } from '../services/bookmaker-icon.service';
 
 // Admin: bookmakers, regions and region prices. Reading is for any administrator, changing for super admin and root.
 const canChange = (req: Request) => ['super_admin', 'root'].includes((req as any).auth?.role);
@@ -38,6 +39,39 @@ export const postBookmaker = async (req: Request, res: Response) => {
   if (!canChange(req)) return res.status(403).json({ status: false, message: 'Only super admins and root can change bookmakers' });
   try { res.json({ status: true, message: 'Bookmaker saved', data: await saveBookmaker(req.body) }); }
   catch (error) { fail(res, error, 'Saving the bookmaker'); }
+};
+
+// Admin: upload a bookmaker icon (the browser has already made it a 32x32 PNG). Uploading and saving the
+// bookmaker are two steps: this only answers the address to put in the form.
+export const postBookmakerIcon = async (req: Request, res: Response) => {
+  if (!canChange(req)) return res.status(403).json({ status: false, message: 'Only super admins and root can change bookmakers' });
+  try {
+    const saved = await saveIcon(req.body?.png, String((req as any).auth?._id ?? ''));
+    res.json({ status: true, message: 'Picture uploaded', data: saved });
+  } catch (error: any) {
+    if (error instanceof IconError) return res.status(400).json({ status: false, message: error.message });
+    fail(res, error, 'Uploading the picture');
+  }
+};
+
+// Public: an uploaded icon. Its address holds the hash of the file, so it never changes: cached for a year.
+export const getBookmakerIcon = async (req: Request, res: Response) => {
+  const notFound = () => res.status(404).set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).type('text/plain').send('Not found');
+  try {
+    const bytes = await iconFile(req.params.file);
+    if (!bytes) return notFound();
+    res.status(200).set({
+      'Content-Type': 'image/png',
+      'Content-Length': String(bytes.length),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cross-Origin-Resource-Policy': 'cross-origin', // shown on oddsplug.com from api.oddsplug.com
+      'Content-Security-Policy': "default-src 'none'",
+    }).end(bytes);
+  } catch (error: any) {
+    logger.error(`getBookmakerIcon: ${error?.message ?? error}`);
+    res.status(500).set({ 'Cache-Control': 'no-store' }).type('text/plain').send('Could not read the picture');
+  }
 };
 
 export const postRegion = async (req: Request, res: Response) => {

@@ -1,8 +1,10 @@
+import mongoose from 'mongoose';
 import BookmakerModel from '../infrastructure/mongodb/models/bookmaker.model';
 import RegionModel from '../infrastructure/mongodb/models/region.model';
 import PlanModel from '../infrastructure/mongodb/models/plan.model';
 import { ourBookmakers } from '../utils/helpers';
 import logger from '../utils/logger';
+import { ICON_BASE_URL, iconExists, uploadedIconHash } from './bookmaker-icon.service';
 
 export type Bookmaker = { _id?: string; name: string; key: string; folder: string; icon: string; link: string; regions: string[]; status: number; group?: string; linkFind?: string; linkReplace?: string };
 export type Region = { _id?: string; code: string; name: string; currency: string; status: number };
@@ -122,6 +124,26 @@ export class CatalogError extends Error {}
 const cleanCodes = (codes: unknown) =>
   Array.from(new Set((Array.isArray(codes) ? codes : []).filter((c) => typeof c === 'string' && /^[A-Za-z]{2}$/.test(c)).map((c) => c.toUpperCase())));
 
+// The icon: an uploaded one (api.oddsplug.com/v1/users/bookmaker-icons/<hash>.png) or a link (https:// only).
+// The server never downloads a link. Not sent: the saved one is kept. Unchanged: accepted as it is.
+const BUCKET_PREFIX = /\/bucket\/bookmakers\/?$/;
+async function cleanIcon(input: any) {
+  const current: any = input?._id && mongoose.isValidObjectId(input._id) ? await BookmakerModel.findById(input._id).lean() : null;
+  if (!input || !('icon' in input) || input.icon === undefined) return current?.icon ?? '';
+  if (typeof input.icon !== 'string') throw new CatalogError('The icon must be an address');
+  const icon = input.icon.trim();
+  if (!icon) return '';
+  if (BUCKET_PREFIX.test(icon)) throw new CatalogError("Add the icon's file name after .../bucket/bookmakers/ (e.g. bet9ja.png), or upload a picture");
+  if (current && icon === current.icon) return icon;
+  if (icon.length > 300) throw new CatalogError('The icon address is too long (at most 300 characters)');
+  if (!/^https:\/\/[^\s/]+\.[^\s]+$/.test(icon)) throw new CatalogError('The icon address must start with https://');
+  if (icon.startsWith(ICON_BASE_URL)) {
+    const hash = uploadedIconHash(icon);
+    if (!hash || !(await iconExists(hash))) throw new CatalogError('This uploaded picture was not found. Upload it again.');
+  }
+  return icon;
+}
+
 export async function saveBookmaker(input: any) {
   // the first change saves the defaults; if it was an edit of one of them (it has no id yet), edit that one
   const seeded = await seedIfEmpty();
@@ -137,7 +159,7 @@ export async function saveBookmaker(input: any) {
     name,
     key,
     folder: typeof input?.folder === 'string' ? input.folder.trim().slice(0, 40) : key,
-    icon: typeof input?.icon === 'string' ? input.icon.trim().slice(0, 300) : '',
+    icon: await cleanIcon(input),
     link: typeof input?.link === 'string' ? input.link.trim().slice(0, 300) : '',
     regions,
     status: input?.status === 0 ? 0 : 1,

@@ -67,6 +67,18 @@ export function findBookmaker(nameOrKey: string): Bookmaker | undefined {
   return getCatalogNow().bookmakers.find((b) => b.name.toLowerCase() === wanted || b.key.toLowerCase() === wanted);
 }
 
+/** Every spelling a bookmaker may have in stored arbitrages (proper name, scanner key, in any common case). */
+export function scannerSpellings(names: string[]): string[] {
+  const out = new Set<string>();
+  for (const name of names) {
+    const b = findBookmaker(name);
+    for (const v of [name, b?.name, b?.key].filter(Boolean) as string[]) {
+      out.add(v); out.add(v.toLowerCase()); out.add(v.toUpperCase());
+    }
+  }
+  return Array.from(out);
+}
+
 /** Regions people can pick: open, and with at least one shown bookmaker (an empty region is no use yet). */
 export async function openRegions() {
   const { regions, bookmakers } = await getCatalog();

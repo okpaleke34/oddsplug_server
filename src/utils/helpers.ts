@@ -1019,8 +1019,11 @@ export const formatArbitragesForWebView = (arbitrages, marketsDefinition, timezo
     }
     arb.bookmakers = arb.bookmakers.map(bookmaker => {
       bookmaker.teams = bookmaker.home+" vs "+bookmaker.away
-      // icon and site from the bookmaker list admins manage (falls back to the old list in code)
+      // The scanner may spell a bookmaker its own way (e.g. "FOOTBALLDOTCOM"): the bookmaker list matches it by
+      // name or scanner key, and from here on the proper name ("Football.com") is used, so users' bookmaker
+      // choices, icons, links, Telegram and push all line up
       const listed = require('../services/catalog.service').findBookmaker(bookmaker.bookmaker)
+      if (listed) bookmaker.bookmaker = listed.name
       bookmaker.icon = listed?.icon || scannedBookmakers[bookmaker.bookmaker.toLowerCase()]?.["icon"] || ""
       if (listed?.link) bookmaker.link = bookmaker.link || listed.link
       bookmaker.market = bookmaker.market in marketKeys?marketKeys[bookmaker.market]:bookmaker.market

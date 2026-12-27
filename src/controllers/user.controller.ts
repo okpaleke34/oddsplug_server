@@ -20,7 +20,7 @@ import ReferralService from '../services/referral.service';
 import { SORT_OPTIONS } from './bet.controller';
 import { myAccess } from './region.controller';
 import { accessFor, activePlansOf } from '../services/access.service';
-import { getCatalog, isOpenRegion, priceFor, DEFAULT_REGION } from '../services/catalog.service';
+import { getCatalog, isOpenRegion, priceFor, scannerSpellings, DEFAULT_REGION } from '../services/catalog.service';
 import PlanModel from '../infrastructure/mongodb/models/plan.model';
 import SubscriptionModel from '../infrastructure/mongodb/models/subscription.model';
 import { sanitizeAlertRules, MAX_ALERT_RULES } from '../utils/alert-rules';
@@ -377,7 +377,7 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       const access = await accessFor(userSettings, await activePlansOf(authId))
       const myBookmakers: string[] = access.allowed
       const mySports: string[] = Array.isArray(userSettings?.sports) ? userSettings.sports : []
-      const live = await new ArbitrageService().getLiveSummary(mySports, myBookmakers)
+      const live = await new ArbitrageService().getLiveSummary(mySports, scannerSpellings(myBookmakers)) // stored arbitrages may use the scanner's spelling
 
       const email = (auth?.verifications ?? []).find((v: any) => v.type === 'email')
       const devices: any[] = Array.isArray(auth?.devices) ? auth.devices : []

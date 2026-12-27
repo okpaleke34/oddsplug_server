@@ -1,7 +1,7 @@
 # ============================
 # 1. Build Stage
 # ============================
-FROM node:20-alpine AS builder
+FROM node:24.24.0-alpine AS builder
 
 WORKDIR /app
 
@@ -17,7 +17,7 @@ RUN npx tsc
 # ============================
 # 2. Production Stage
 # ============================
-FROM node:20-alpine
+FROM node:24.24.0-alpine
 
 # The payment re-check job runs only in production (the UK main API starts from this image)
 ENV NODE_ENV=production

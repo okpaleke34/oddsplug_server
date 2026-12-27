@@ -5,6 +5,7 @@ import * as region from '../controllers/region.controller';
 import * as sport from '../controllers/sport.controller';
 import * as catalog from '../controllers/catalog.controller';
 import useragent from "express-useragent";
+import * as payment from '../controllers/payment.controller';
 
 const router = Router();
 
@@ -46,6 +47,8 @@ router.post("/save-bet",user.saveBet);
 router.post("/update-password",user.updatePassword);
 router.post("/update-profile",user.updateProfile);
 router.post("/subscribe",useragent.express(),user.pay4Subscription);
+router.post("/payments/start",useragent.express(),payment.start);
+router.post("/payments/:reference/confirm",payment.confirm);
 router.post("/bet-settings",user.updateBetSettings);
 
 router.delete("/bet-history/:historyId",user.deleteBetHistory);

@@ -23,6 +23,8 @@
     "lintf": "eslint --fix . && prettier --write .",
     "test": "jest --config jest.config.js",
     "test:watch": "jest --watch",
+    "payment-indexes": "node ./build/scripts/payment-indexes.js",
+    "paystack-audit": "node ./build/scripts/paystack-audit.js",
     "release": "standard-version"
   },
   "devDependencies": {

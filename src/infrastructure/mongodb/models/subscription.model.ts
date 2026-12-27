@@ -17,6 +17,7 @@ export interface ISubscription extends Document {
     IPAddress: string;
     status: number;
     region?: string; // country code the plan is for (missing on old plans = NG)
+    paymentReference?: string; // the payments _id this plan was granted for (one plan per reference)
 }
 
 const subscriptionSchema: Schema = new Schema({
@@ -33,6 +34,9 @@ const subscriptionSchema: Schema = new Schema({
     IPAddress: { type: String, required: false },
     status: { type: Number, required: true, default:1, comment:"-2: failed, -1: suspended, 0: not active, 1:approved;"},
     region: { type: String, required: false, comment:"NG, GH... the region this plan is for (missing = NG)" },
+    // Unique (only where set) through the index script, never declared here: one subscription per payment reference.
+    // Missing on plans from before the payment check, on referral rewards and on plans given by an admin.
+    paymentReference: { type: String, required: false },
 },
 { timestamps: true }
 );

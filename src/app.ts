@@ -19,6 +19,9 @@ import logRoutes from './routes/log.route';
 // import { Server as SocketIOServer} from 'socket.io';
 import { initSocket } from './utils/socket';
 import { startStaleArbitrageJob } from './services/arbitrage-expiry.service';
+import { startPaymentCheckJob } from './services/payment.service';
+import { paystackWebhook } from './controllers/payment.controller';
+import { paystackReady } from './services/paystack.service';
 import { startEmailProgressListener, startGlobalNotificationListener } from './consumers/progress.consumer';
 import http from 'http';
 import 'dotenv/config';
@@ -35,6 +38,8 @@ const server = http.createServer(app);
 const CORS_ORIGIN = "*";
 // A batch of arbitrages is larger than the default 100kb limit. Must come before the general parsers.
 app.use('/v1/bot/post-arbitrages', bodyParser.urlencoded({extended:true, limit:'5mb'}), bodyParser.json({limit:'5mb'}));
+// Paystack signs the exact bytes it sends: read them raw, before any JSON parser touches the body
+app.post('/v1/payments/paystack/webhook', express.raw({ type: '*/*', limit: '100kb' }), paystackWebhook);
 app.use(express.json());
 // Middleware to get client's IP address
 app.use(requestIp.mw());
@@ -201,6 +206,8 @@ server.listen(port,()=>{
   console.log(`listening to port ${port}`);
   // Expire arbitrages no scan has touched for a while (ARB_STALE_PREMATCH_MINUTES / ARB_STALE_LIVE_MINUTES)
   startStaleArbitrageJob(io);
+  paystackReady(); // logs once if PAYSTACK_SECRET_KEY is missing
+  startPaymentCheckJob();
 })
 
 

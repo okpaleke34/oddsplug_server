@@ -652,43 +652,8 @@ export const updateBetSettings = async (req: AuthRequest, res: Response) => {
   }
 }
 
-export const pay4Subscription = async (req: AuthRequest, res: Response) => {
-  try {
-    const subscribe = req.body;
-    const auth = req.auth
-    // A plan is bought for one region; people can hold plans for several regions at the same time
-    const regionCode = (await isOpenRegion(subscribe.region ?? subscribe.plan?.region)) ?? DEFAULT_REGION // the payment buttons send it inside the plan
-    const region = (await getCatalog()).regions.find((r) => r.code === regionCode)
-    const plan: any = subscribe?.plan?._id ? await PlanModel.findById(subscribe.plan._id).lean() : null
-    if (!plan || !region) return res.status(400).json({"status":false, message: "Choose a plan and a region" });
-    const price = priceFor(plan, region)
-    if (!price) return res.status(400).json({"status":false, message: `The ${plan.name} plan is not sold in ${region.name}` });
-    // a new plan for a region that already has one starts when that one ends
-    const running: any = await SubscriptionModel.findOne({ authId: auth._id, status: 1, endDate: { $gte: new Date() }, $or: [{ region: regionCode }, ...(regionCode === DEFAULT_REGION ? [{ region: { $exists: false } }] : [])] }).sort({ endDate: -1 }).lean()
-    const startDate = running ? new Date(running.endDate) : new Date();
-    const endDate = new Date(startDate);
-    endDate.setDate(startDate.getDate() + Number(plan.durationInDays));
-    const { userAgent } = await createUserAgent(req);
-    const newSubscription = {authId:auth._id, planId:new mongoose.Types.ObjectId(String(plan._id)), amount:price.amount, currency:price.currency, region:regionCode, startDate, endDate, transactionId:subscribe.transactionId, paymentMethod:subscribe.paymentMethod, paymentDate:new Date(), status:subscribe.isSuccessful?1:-2,IPAddress:userAgent.ip,transactionData:subscribe.transactionData }
-    const subscriptionService = new SubscriptionService()
-    const createSubscription = await subscriptionService.createSubscription(newSubscription)
-    if(createSubscription){
-      const alert = `💰New subscription 🤑\n User paid ${price.currency}${price.amount} for ${plan.name} in ${region.name} using ${subscribe.paymentMethod}`
-      await sendTelegramAlert(alert)
-      // The first paid plan of an invited user gives their inviter free days (never fails the payment)
-      const reward = await new ReferralService().rewardInviter(auth._id, { _id: createSubscription._id, planId: newSubscription.planId, currency: newSubscription.currency, amount: Number(newSubscription.amount), status: newSubscription.status })
-      if(reward){
-        try { await sendTelegramAlert(`🎁 Referral reward\n ${reward.inviter} got ${reward.days} free days`) } catch {}
-      }
-      return res.status(200).json({"status":true,message:"Subscription registration successfully",data:createSubscription});
-    }
-    return res.status(500).json({"status":false,  message: "Failed to register subscription" });
-  }
-  catch (error: any) {
-    logger.error(error.message);
-    res.status(500).json({"status":false,  message: error.message });
-  }
-}
+// Old subscribe pages: checked strictly with Paystack (see payment.service legacySubscribe). New pages use payments/start.
+export { legacy as pay4Subscription } from './payment.controller';
 
 export const getSubscriptionHistory = async (req: AuthRequest, res: Response) => {
   try {

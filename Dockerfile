@@ -19,6 +19,9 @@ RUN npx tsc
 # ============================
 FROM node:20-alpine
 
+# The payment re-check job runs only in production (the UK main API starts from this image)
+ENV NODE_ENV=production
+
 WORKDIR /app
 
 COPY package*.json ./

@@ -1,12 +1,14 @@
 /**
- * READ ONLY. Asks Paystack about every Paystack subscription in the database and lists the ones without a
- * matching successful payment (status, amount, currency, email). Changes nothing, here or at Paystack.
+ * READ ONLY. Changes nothing, here or at Paystack. Two lists:
+ *  1. every Paystack subscription here without a matching successful Paystack payment (status, amount, currency, email)
+ *  2. the opposite: every successful Paystack transaction (GET /transaction, all pages) with no subscription here
+ *     (date, amount, username, channel, reference): people who paid and got nothing
  *   npm run build && npm run paystack-audit
  */
 import 'dotenv/config';
 import { MongoClient } from 'mongodb';
 import config from '../utils/config';
-import { verifyTransaction } from '../services/paystack.service';
+import { listSuccessfulTransactions, verifyTransaction } from '../services/paystack.service';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -45,7 +47,44 @@ export async function main(uri = config.db.connectionString, pauseMs = 300) {
     console.log(`Matching a successful Paystack payment: ${good}`);
     console.log(`Without one: ${bad.length}`);
     for (const line of bad) console.log(`  ${line}`);
-    return 0;
+
+    // ---- 2. paid at Paystack, no subscription here
+    const known = new Set<string>();
+    const add = (v: unknown) => { if ((typeof v === 'string' && v) || typeof v === 'number') known.add(String(v)); };
+    const allSubs = await db.collection('subscriptions').find({}, { projection: { transactionId: 1, paymentReference: 1, transactionData: 1 } }).toArray();
+    for (const s of allSubs as any[]) {
+      const td = s.transactionData ?? {};
+      [s.transactionId, s.paymentReference, td.reference, td.trxref, td.trans, td.transaction, td.id].forEach(add);
+    }
+    const payments = new Map<string, any>();
+    for (const p of await db.collection('payments').find({}, { projection: { status: 1, subscriptionId: 1 } }).toArray() as any[]) payments.set(String(p._id), p);
+    const unpaidOut: string[] = [];
+    let total = 0;
+    let failedPages = 0;
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const r = await listSuccessfulTransactions(page);
+      if ('error' in r) { failedPages++; console.log(`  page ${page}: ${r.error}`); break; }
+      pages = r.pageCount;
+      for (const t of r.items) {
+        total++;
+        if (known.has(t.reference) || known.has(String(t.id))) continue;
+        let username = t.username;
+        if (!username && t.email) {
+          const escaped = t.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const auth: any = await db.collection('authentications').findOne({ email: new RegExp(`^${escaped}$`, 'i') }, { projection: { username: 1 } });
+          username = auth?.username ?? null;
+        }
+        const here = payments.get(t.reference);
+        const date = t.paidAt ? new Date(t.paidAt).toISOString().replace('T', ' ').slice(0, 16) : '?';
+        unpaidOut.push(`${date}  ${t.currency} ${t.amount / 100}  ${username ?? `? (${t.email || 'no email'})`}  ${t.channel || '?'}  ref ${t.reference}` +
+          (here ? `  (payment here: ${here.status})` : ''));
+      }
+      await sleep(pauseMs);
+    }
+    console.log(`Successful Paystack transactions: ${total}${failedPages ? ' (stopped early, see above)' : ''}`);
+    console.log(`Paid at Paystack with no subscription here: ${unpaidOut.length}`);
+    for (const line of unpaidOut) console.log(`  ${line}`);
+    return failedPages ? 1 : 0;
   } finally {
     await client.close();
   }

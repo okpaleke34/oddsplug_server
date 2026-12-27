@@ -111,3 +111,52 @@ export function validWebhookSignature(rawBody: Buffer, signature: unknown) {
   const expected = crypto.createHmac('sha512', config.paystack.secretKey).update(rawBody).digest('hex');
   return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(signature.toLowerCase(), 'hex'));
 }
+
+export type ListedTransaction = {
+  id: number | string;
+  reference: string;
+  status: string;
+  amount: number; // minor units
+  currency: string;
+  paidAt: string | null;
+  channel: string;
+  email: string;
+  username: string | null; // from the metadata our Pay button sends
+};
+
+const usernameIn = (metadata: unknown): string | null => {
+  let m: any = metadata;
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return null; } }
+  const field = Array.isArray(m?.custom_fields) ? m.custom_fields.find((f: any) => f?.variable_name === 'username') : null;
+  const value = field?.value ?? m?.username;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+};
+
+/** READ ONLY: one page of successful transactions (GET /transaction). */
+export async function listSuccessfulTransactions(page: number, perPage = 100): Promise<{ items: ListedTransaction[]; pageCount: number } | { error: string }> {
+  if (!paystackReady()) return { error: paystackBlockReason() ?? 'Payments are off' };
+  const url = `${config.paystack.baseURL}/transaction?status=success&perPage=${perPage}&page=${page}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { headers: { Authorization: `Bearer ${config.paystack.secretKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (error: any) {
+    return { error: `Paystack did not answer (${error?.name ?? 'error'})` };
+  }
+  let body: any = null;
+  try { body = await response.json(); } catch { /* not JSON */ }
+  if (!response.ok || body?.status !== true || !Array.isArray(body?.data)) return { error: `HTTP ${response.status} ${String(body?.message ?? '').slice(0, 120)}` };
+  return {
+    pageCount: Number(body.meta?.pageCount) || 1,
+    items: body.data.map((t: any) => ({
+      id: t.id,
+      reference: String(t.reference ?? ''),
+      status: String(t.status ?? ''),
+      amount: Number(t.amount),
+      currency: String(t.currency ?? '').toUpperCase(),
+      paidAt: t.paid_at ?? t.paidAt ?? t.created_at ?? t.createdAt ?? null,
+      channel: String(t.channel ?? ''),
+      email: String(t.customer?.email ?? ''),
+      username: usernameIn(t.metadata),
+    })),
+  };
+}

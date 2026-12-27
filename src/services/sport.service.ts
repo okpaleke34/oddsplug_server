@@ -167,6 +167,25 @@ export async function marketMockFor(sport: unknown) {
   return data.markets && typeof data.markets === 'object' ? data.markets : data;
 }
 
+/**
+ * For the admin match page, read now (not from memory): the mock as { markets } and the names as { data },
+ * the shapes the page has always used. null when utilities has no record.
+ */
+export async function ourMarketsFor(sport: unknown) {
+  const idName = idNameFor(sport);
+  const mockName = `market_mock_${idName}`;
+  const namesName = `market_definition_${idName}`;
+  const rows: any[] = await (UtilityModel as any).find({ name: { $in: [mockName, namesName] } }).lean();
+  const mock = rows.find((r) => r.name === mockName)?.data;
+  const names = rows.find((r) => r.name === namesName)?.data;
+  const markets = mock && typeof mock === 'object' ? (mock.markets && typeof mock.markets === 'object' ? mock.markets : mock) : null;
+  return {
+    idName,
+    mock: markets ? { markets } : null,
+    names: names && typeof names === 'object' ? { data: names } : null,
+  };
+}
+
 /** Forget the names in memory (e.g. after an admin change), so the next read is fresh. */
 export const clearMarketCache = () => utilityCache.clear();
 

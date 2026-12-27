@@ -12,6 +12,7 @@ router.use(authenticateAdminToken)
 router.get("/activity-page-init",admin.activityPageInit);
 router.get("/matched-markets-list",admin.matchedMarketsList);
 router.get("/matched-markets-page/:bookmaker/:sport",admin.matchedMarketsPage);
+router.get("/our-markets/:sport",admin.ourMarkets);
 router.get("/matched-markets-hints/:bookmaker/:sport",admin.matchedMarketsHints);
 router.get("/bookmaker-translated-market/:bookmaker/:sport",admin.bookmakerTranslatedMarket);
 router.get("/matched-market/:bookmaker/:sport",admin.bookmakerMatchedMarket);

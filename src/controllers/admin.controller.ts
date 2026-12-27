@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { adminDashboard, maskUser, userOverview } from '../services/admin-dashboard.service';
+import { ourMarketsFor, toIdName } from '../services/sport.service';
 import mongoose from 'mongoose';
 import MatchedMarketService from '../services/matched-market.service';
 import ArbitrageService from '../services/arbitrage.service';
@@ -19,16 +20,21 @@ import BroadcastRecipientService from '../services/broadcast-recipient.service';
 
 
 const domain = "https://oddsplug.com"
-const apiServer = process.env.NODE_ENV !== 'production' ? 'http://localhost:4001' : "https://api.oddsplug.com"
 
 export const matchedMarketsList = async (req: Request, res: Response)=>{
   try{
     const matchedMarketService = new MatchedMarketService();
     const matchedMarkets = await matchedMarketService.getAllMatchedMarket();
-    // Only return the bookmaker and sport
-    const matchedMarketsItems = matchedMarkets.map((mm: any) => {
-      return { bookmaker: mm.bookmaker, sport: mm.sport };
-    });
+    // Only the bookmaker and the sport, the sport written as an idName ("ice-hockey" -> "ice_hockey").
+    // Records without a bookmaker or a sport are left out (not deleted).
+    const seen = new Set<string>();
+    const matchedMarketsItems: { bookmaker: string; sport: string }[] = [];
+    for (const mm of matchedMarkets as any[]) {
+      const sport = toIdName(mm.sport);
+      if (!mm.bookmaker || !sport || seen.has(`${mm.bookmaker}|${sport}`)) continue;
+      seen.add(`${mm.bookmaker}|${sport}`);
+      matchedMarketsItems.push({ bookmaker: mm.bookmaker, sport });
+    }
     res.json({ status: true, data: matchedMarketsItems });
   }
   catch(err){
@@ -42,13 +48,10 @@ export const matchedMarketsPage = async (req: Request, res: Response)=>{
   try{      
     const {sport,bookmaker} = req.params
     const matchedMarketService = new MatchedMarketService();
-    const matchedMarket = await matchedMarketService.getMatchedMarketData({sport,bookmaker});
-    if(matchedMarket.length == 1){
-      let mm = matchedMarket[0] as any
-      const our_market_mock_url = `${apiServer}/assets/universal/${mm.ourMarketMock}`
-      const our_market_names_url = `${apiServer}/assets/universal/${mm.ourMarketDefinition}`
-      mm = {...mm._doc,our_market_mock_url,our_market_names_url}
-      res.json({status:true,data:mm})
+    const mm: any = await matchedMarketService.findOneFor(bookmaker, sport);
+    if(mm){
+      const { matchedMarkets, translatedMarkets, ...details } = mm.toObject ? mm.toObject() : mm
+      res.json({status:true,data:{...details, sport: toIdName(details.sport)}})
     }
     else{
       res.json({status:false,message:"No Matched Market Found"})
@@ -61,6 +64,22 @@ export const matchedMarketsPage = async (req: Request, res: Response)=>{
 
 }
 
+// Our markets for the match page, from utilities (written by the engine's run_add_sport.py):
+// { mock: { markets }, names: { data } }. Read fresh every time, so a new run of the engine shows at once.
+export const ourMarkets = async (req: Request, res: Response)=>{
+  try{
+    const { idName, mock, names } = await ourMarketsFor(req.params.sport)
+    if(!mock){
+      return res.json({status:false,message:`utilities has no market_mock_${idName}. Run run_add_sport.py for this sport.`})
+    }
+    res.json({status:true,data:{idName, mock, names: names ?? {data:{}}}})
+  }
+  catch(err){
+    logger.error(`Error in ourMarkets: ${err}`)
+    res.status(500).send({status:false,message:`Error reading our markets: ${err}`})
+  }
+}
+
 
 // What the OTHER bookmakers of this sport were matched to, to help suggest matches for this one:
 // for each market name, which of our markets it was matched to and by how many bookmakers.
@@ -68,7 +87,7 @@ export const matchedMarketsHints = async (req: Request, res: Response)=>{
   try{
     const {sport,bookmaker} = req.params
     const matchedMarketService = new MatchedMarketService();
-    const docs = await matchedMarketService.getMatchedMarketData({sport});
+    const docs = await matchedMarketService.findForSport(sport);
     const groups = new Map<string, any>();
     for(const doc of docs as any[]){
       if(doc.bookmaker === bookmaker) continue
@@ -104,7 +123,8 @@ export const bookmakerTranslatedMarket = async (req: Request, res: Response)=>{
   try{
     const {sport,bookmaker} = req.params
     const matchedMarketService = new MatchedMarketService();
-    const matchedMarket = await matchedMarketService.getMatchedMarketData({sport,bookmaker});
+    const found = await matchedMarketService.findOneFor(bookmaker, sport);
+    const matchedMarket = found ? [found] : [];
     if(matchedMarket.length == 1){
       if(matchedMarket[0].translatedMarkets.length === 0){
         // Translate the bookmaker market
@@ -114,7 +134,7 @@ export const bookmakerTranslatedMarket = async (req: Request, res: Response)=>{
         let saved2DB = false
         if(translatedBookmakerMarket){
           // save to db
-          const updated = await matchedMarketService.updateMatchedMarket({sport,bookmaker},{translatedMarkets:translatedBookmakerMarket})
+          const updated = await matchedMarketService.updateMatchedMarket({_id:mm._id},{translatedMarkets:translatedBookmakerMarket}) // the stored sport is left as it is
           saved2DB = updated?true:false
         }
         if(saved2DB){
@@ -145,9 +165,9 @@ export const bookmakerMatchedMarket = async (req: Request, res: Response)=>{
   try{
     const {sport,bookmaker} = req.params
     const matchedMarketService = new MatchedMarketService();
-    const matchedMarket = await matchedMarketService.getMatchedMarketData({sport,bookmaker});
-    if(matchedMarket.length > 0){
-      res.json({status:true,data:matchedMarket[0].matchedMarkets})
+    const matchedMarket = await matchedMarketService.findOneFor(bookmaker, sport);
+    if(matchedMarket){
+      res.json({status:true,data:matchedMarket.matchedMarkets})
     }
     else{
       res.json({status:false,message:"No Matched Market Found"})
@@ -170,7 +190,11 @@ export const saveMatchedMarketsState = async (req: Request, res: Response)=>{
       return res.status(400).json({status:false,message:"The matched markets and the bookmaker markets must be sent as lists. Nothing was saved."})
     }
     const matchedMarketService = new MatchedMarketService();
-    const updatedMatchedMarket = await matchedMarketService.updateMatchedMarket({sport,bookmaker},{matchedMarkets:matchedMarket,translatedMarkets:bookmakerMarket});
+    // found by sport written in any way ("ice_hockey" finds "ice-hockey"), saved by _id: the stored sport stays
+    const existing: any = await matchedMarketService.findOneFor(bookmaker, sport);
+    const updatedMatchedMarket = existing
+      ? await matchedMarketService.updateMatchedMarket({_id:existing._id},{matchedMarkets:matchedMarket,translatedMarkets:bookmakerMarket})
+      : null;
     if(updatedMatchedMarket){
       // Note who saved it (a failure here must not undo the save)
       try {

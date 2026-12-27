@@ -1,4 +1,5 @@
 import db from '../infrastructure/index';
+import { toIdName } from './sport.service';
 import { IMatchedMarket,IMatchedMarketOptional } from '../infrastructure/mongodb/models/matched-market.model';
 
 
@@ -80,6 +81,25 @@ export default class MatchedMarketService {
 
   public async getMatchedMarketData(filter: IMatchedMarketOptional): Promise<IMatchedMarket[]> {
     return db.matchedMarket.findSelection(filter);
+  }
+
+  /**
+   * Records are found by sport written in any way: some are saved as "ice-hockey", the page asks for "ice_hockey".
+   * The stored sport is never changed. An exact spelling wins when two records would be the same.
+   * Records with no bookmaker or no sport are left out (one such empty record exists).
+   */
+  public async findForSport(sport: string, bookmaker?: string): Promise<IMatchedMarket[]> {
+    const wanted = toIdName(sport);
+    if (!wanted) return [];
+    const docs: any[] = bookmaker ? await db.matchedMarket.findSelection({ bookmaker }) : await db.matchedMarket.findAll();
+    return docs
+      .filter((doc) => doc?.bookmaker && doc?.sport && toIdName(doc.sport) === wanted)
+      .sort((a, b) => Number(b.sport === sport) - Number(a.sport === sport));
+  }
+
+  public async findOneFor(bookmaker: string, sport: string): Promise<IMatchedMarket | null> {
+    if (!bookmaker) return null;
+    return (await this.findForSport(sport, bookmaker))[0] ?? null;
   }
 
   public async getAllMatchedMarket(): Promise<IMatchedMarket[]> {

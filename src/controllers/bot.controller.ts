@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import webpush from "web-push";
 import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, sportsIcons } from "../utils/helpers";
 import { isSportOn, marketDefinitionsFor, turnedOffSports } from '../services/sport.service';
+import { noteMarketCodes } from '../services/missing-market-names.service';
 import ArbitrageService from '../services/arbitrage.service';
 import { IArbitrage } from '../infrastructure/mongodb/models/arbitrage.model';
 import AuthService from '../services/authentication.service';
@@ -267,6 +268,7 @@ export const postArbitrage = async (req: Request, res: Response)=>{
         }
         // Fetch the market definitions
         const marketDefinitions = await marketDefinitionsFor(data.sport);
+        noteMarketCodes(data.sport, [data.marketCode], marketDefinitions) // a code without a name: counted for Admin -> Sports
         if (marketDefinitions) {
             // Format the arbitrage for the web view and send it to the client
             const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage],marketDefinitions)[0]
@@ -388,6 +390,7 @@ export const postArbitrages = async (req: Request, res: Response) => {
         if (!marketDefinitions) {
             logger.error(`postArbitrages: market definitions not found for ${sport}`)
         }
+        noteMarketCodes(sport, validArbitrages.map((a) => a.marketCode), marketDefinitions) // codes without a name, for Admin -> Sports
         // a sport that is off for everyone: its arbs are saved, but no live updates and no alerts
         const sportOn = await isSportOn(sport)
 

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import logger from '../utils/logger';
 import { activeSports, getSports, marketNameCounts, saveSport, SportError, SPORT_ICONS } from '../services/sport.service';
+import { missingMarketNames } from '../services/missing-market-names.service';
 
 const shown = (s: any) => ({ name: s.name, idName: s.idName, icon: s.icon, order: s.order, status: s.status });
 
@@ -19,12 +20,18 @@ export const listSportsAdmin = async (_req: Request, res: Response) => {
   try {
     const { sports, saved } = await getSports(true);
     const names = await marketNameCounts(sports.map((s) => s.idName));
+    // a failure here must not hide the sports
+    const missingNames = await missingMarketNames().catch((error: any) => {
+      logger.error(`listSportsAdmin: could not read the missing market names: ${error?.message ?? error}`);
+      return null;
+    });
     res.json({
       status: true,
       data: {
         saved, // false: the defaults from the code, all written to the database on the first change
         icons: SPORT_ICONS,
         sports: sports.map((s) => ({ ...shown(s), _id: s._id, marketNames: names[s.idName] ?? 0 })),
+        missingNames, // [{ idName, sport, marketCode, count, lastSeenAt }] still without a name; null when it could not be read
       },
     });
   } catch (error: any) {

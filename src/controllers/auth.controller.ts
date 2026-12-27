@@ -409,13 +409,20 @@ export const googleLogin = async (req: Request, res: Response) => {
       if(linkedId && linkedId !== payload.sub){
         return res.status(403).json({status:false, message: "A different Google account is linked to this user" });
       }
-      // Link it (and mark the email verified: Google verified it). A password, if they have one, keeps working.
+      // Was the email ever verified? If not, whoever set the password may not own this address (they could have
+      // signed up with someone else's email). Google proves the owner: remove that password and end every
+      // session (access and refresh tokens) before linking. The owner can set a password with "reset password".
+      // An account whose email was already verified keeps its password, as before.
+      const wasVerified = await authService.isEmailVerified(existing.email || "", existing.verifications)
+      const takeOver = !wasVerified
+      const endedAt = new Date(Math.floor(Date.now() / 1000) * 1000) // whole second: tokens made below are not older
+      // Link it (and mark the email verified: Google verified it).
       const verifications = Array.isArray(existing.verifications) ? existing.verifications.map((v: any) =>
         v?.type === "email" && !(v.verifiedOn instanceof Date) ? { ...v, verifiedOn: new Date() } : v) : existing.verifications;
       const authId = new mongoose.Types.ObjectId(existing.id as string);
       const subscriptionService = new SubscriptionService()
       const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
-      const user = {id: existing._id as string, email: existing.email as string, role: existing.role, username: existing.username, sec: existing.password as string, status: {needsVerification:false, activeSubscriptions} }
+      const user = {id: existing._id as string, email: existing.email as string, role: existing.role, username: existing.username, sec: (takeOver ? undefined : existing.password) as string, status: {needsVerification:false, activeSubscriptions} }
       const accessToken = generateAccessToken(user);
       const refreshToken = generateRefreshToken(user);
 
@@ -433,7 +440,14 @@ export const googleLogin = async (req: Request, res: Response) => {
         return device
       })
       if(!updated) devices.push(userAgent)
-      await AuthenticationModel.updateOne({ _id: existing._id }, { $set: { Oauth: details, verifications, devices } });
+      if(takeOver){
+        await AuthenticationModel.updateOne({ _id: existing._id }, {
+          $set: { Oauth: details, verifications, devices, isOAuth: true, sessionsEndedAt: endedAt, JWT: refreshToken },
+          $unset: { password: "" },
+        });
+        logger.info(`Google sign in took over ${existing._id}: the email was never verified, so the password was removed and all sessions ended`)
+      }
+      else await AuthenticationModel.updateOne({ _id: existing._id }, { $set: { Oauth: details, verifications, devices } });
 
       const newUser = {...user} as any
       newUser.authId = newUser.id
@@ -600,6 +614,10 @@ export const resetPassword = async (req: Request, res: Response) => {
   }
 };
   
+// A token issued before the account's sessions were ended (iat is in whole seconds)
+export const tokenEnded = (iat: unknown, sessionsEndedAt: unknown) =>
+  sessionsEndedAt instanceof Date && (typeof iat !== "number" || iat < Math.floor(sessionsEndedAt.getTime() / 1000));
+
 // Token refresh route
 export const refreshAccessToken = async (req: Request, res: Response) => {
   const refreshToken = req.cookies.refreshToken;
@@ -629,6 +647,9 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
 
         if(user.sec != auths[0].password){
           return res.status(200).json({status:false, message: "User password changed, try again later" });
+        }
+        if(tokenEnded(user.iat, auths[0].sessionsEndedAt)){
+          return res.status(200).json({status:false, message: "Session ended, log in again" });
         }
         if(needsVerification != false){ //this is if it is "email" or "undefined"
           // If the checkVerification is email it will check again if the email has been verified

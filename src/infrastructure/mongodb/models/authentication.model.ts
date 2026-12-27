@@ -11,6 +11,7 @@ export interface IAuthentication extends Document {
   OAuth?: {name:string,email:string,image:string,service:string};
   isOAuth?: boolean;
   JWT?: string;
+  sessionsEndedAt?: Date; // tokens issued before this second no longer work
   devices?: IDevice[];
   telegramChatId?: string;
   verificationsArchive?: IVerification[];
@@ -65,6 +66,7 @@ const authenticationSchema: Schema = new Schema({
   Oauth: { type: Object, required: false, comment: "Extra data about the student from third party OAuth {name,email,image,service:'google,facebook,github'}"},
   isOAuth: { type: Boolean, required: false, default:false, comment: "if user is authenticated via third party OAuth"},
   JWT: { type: String, required: false, comment: "JWT token stored in the browser, this makes it one device login at a time."},
+  sessionsEndedAt: { type: Date, required: false, comment: "Access and refresh tokens issued before this (whole second) are refused, e.g. after Google took over an unverified account"},
   referral: { type: Object, required: false, default:null, 
       comment:  "Referral info: {myReferralCode, affiliateUsed, referralSource}. " +
         "myReferralCode = unique code generated for user or affiliate to refer others. " +

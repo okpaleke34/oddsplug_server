@@ -73,7 +73,12 @@ export const authenticateUserToken = async (req, res, next) => {
             const authService = new AuthService();
             const auths = await authService.getAuthentication({ _id:id });
             if(!auths || auths.length == 0){
-              res.status(400).json({status:false, message: "User does not exist" });
+              return res.status(400).json({status:false, message: "User does not exist" });
+            }
+            // sessions ended (e.g. Google took over an account whose email was never verified)
+            const endedAt: any = (auths[0] as any).sessionsEndedAt
+            if(endedAt instanceof Date && (typeof user?.iat !== "number" || user.iat < Math.floor(endedAt.getTime() / 1000))){
+              return res.status(403).json({status:false, message: "Session ended, log in again" });
             }
             req.auth = auths[0];
             next();

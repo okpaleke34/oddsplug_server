@@ -114,7 +114,9 @@ io.engine.on('connection_error', (err) => {
   if (err.code === 'ECONNRESET' || err.code === 'EPIPE') {
     return;
   }
-  logger.error(`Engine connection_error: ${err}`)
+  // Only the code and message (e.g. 1 "Session ID unknown"): never err.req, which holds cookies, tokens and the URL
+  const message = typeof err?.message === 'string' ? err.message.slice(0, 200) : 'unknown';
+  logger.error(`Engine connection_error: code ${err?.code ?? 'none'}, ${message}`)
 });
 if (process.env.NODE_ENV !== 'production') {
   process.on('uncaughtException', (err: any) => {

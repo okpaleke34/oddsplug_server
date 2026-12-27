@@ -79,6 +79,7 @@ echo "STEP 2: Checking the server (read only)"
 connect || fail "Login to $VPS_TARGET failed."
 rbash "$VPS_PATH" "$BACKUP_ROOT" "$CONTAINER" <<'EOF' || fail "The server check failed (see above)."
 set -euo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
 P="$1"; B="$2"; C="$3"
 [ -d "$P" ] && [ -w "$P" ] || { echo "$P is missing or not writable. Once, as root: mkdir -p $P && chown $(id -un): $P"; exit 1; }
 mkdir -p "$B" 2>/dev/null || true
@@ -100,6 +101,7 @@ echo ""
 echo "STEP 4: Building the new image on the server (the running API is not touched)"
 rbash "$REMOTE_ZIP" "$BACKUP_ROOT/incoming.$STAMP" "$IMAGE:new-$STAMP" <<'EOF' || fail "The build on the server failed (see above)."
 set -euo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
 Z="$1"; IN="$2"; NEW="$3"
 rm -rf "$IN"; mkdir -p "$IN"
 # never an .env file: the ZIP is checked before anything is unpacked
@@ -115,6 +117,7 @@ echo "STEP 5: Switching the backup API to the new version"
 changed=1
 rbash "$VPS_PATH" "$BACKUP_ROOT" "$STAMP" "$REMOTE_ZIP" "$IMAGE" "$SERVICE" "$CONTAINER" <<'EOF' || fail "Switching the backup API failed (see above)."
 set -euo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
 P="$1"; B="$2"; S="$3"; Z="$4"; I="$5"; SVC="$6"; C="$7"
 echo "Backing up $P to $B/backup.$S (without .env, logs and ZIPs)..."
 mkdir -p -m 700 "$B/backup.$S"
@@ -134,18 +137,39 @@ EOF
 
 echo ""
 echo "STEP 6: Checking the container runs the new image"
-rbash "$IMAGE" "$STAMP" "$CONTAINER" "$BACKUP_ROOT" "$REMOTE_ZIP" <<'EOF' || fail "The backup API container is not running the new image (see above)."
+rbash "$IMAGE" "$STAMP" "$CONTAINER" <<'EOF' || fail "The backup API container is not running the new image (see above)."
 set -euo pipefail
-I="$1"; S="$2"; C="$3"; B="$4"; Z="$5"
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
+I="$1"; S="$2"; C="$3"
 sleep 3
 [ "$(docker inspect -f '{{.State.Running}}' "$C")" = true ] || { echo "$C is not running."; exit 1; }
 [ "$(docker inspect -f '{{.Image}}' "$C")" = "$(docker image inspect -f '{{.Id}}' "$I:new-$S")" ] || { echo "$C does not run $I:new-$S."; exit 1; }
-echo "Running the new image. Cleaning up (keeps the last 5 folder backups and 3 old images)..."
-rm -rf "$B/incoming.$S" "$Z"
-docker rmi "$I:new-$S" >/dev/null
-cd "$B" && ls -1dt backup.* 2>/dev/null | tail -n +6 | while read -r d; do rm -rf "$d"; done
-docker images "$I" --format '{{.Tag}}' | grep '^before-' | sort -r | tail -n +4 | while read -r t; do docker rmi "$I:$t" >/dev/null || true; done
+echo "The backup API runs the new image."
 EOF
+
+echo ""
+echo "STEP 7: Cleaning up (keeps the last 5 own folder backups and 3 old images)"
+# A clean-up problem is only a warning: the deploy above is finished either way.
+# Only backups that $VPS_USER owns are deleted (older ones may belong to root and are left alone).
+if ! rbash "$IMAGE" "$STAMP" "$BACKUP_ROOT" "$REMOTE_ZIP" <<'EOF'
+set -uo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
+I="$1"; S="$2"; B="$3"; Z="$4"
+bad=0
+rm -rf "$B/incoming.$S" "$Z" || bad=1
+docker rmi "$I:new-$S" >/dev/null || bad=1
+cd "$B" || exit 1
+# if/then/fi: the loop must end with status 0 also when the last backup is not ours (pipefail)
+ls -1dt backup.* 2>/dev/null | while read -r d; do if [ -O "$d" ] && [ ! -L "$d" ] && [ "$d" != "backup.$S" ]; then echo "$d"; fi; done \
+  | tail -n +5 | while read -r d; do rm -rf "$d" || { echo "  could not delete $B/$d"; exit 1; }; done || bad=1
+skipped="$(ls -1d backup.* 2>/dev/null | while read -r d; do if [ ! -O "$d" ] || [ -L "$d" ]; then echo x; fi; done | grep -c x || true)"
+[ "$skipped" = 0 ] || echo "  $skipped old backup(s) are not owned by $(id -un) and were left alone."
+docker images "$I" --format '{{.Tag}}' | grep '^before-' | sort -r | tail -n +4 | while read -r t; do docker rmi "$I:$t" >/dev/null || exit 1; done || bad=1
+exit $bad
+EOF
+then
+  echo -e "${YELLOW}Warning: the clean-up was not complete (see above). The deploy itself is finished.${NC}"
+fi
 
 echo ""
 echo -e "${GREEN}Backup API deployed (stamp $STAMP).${NC}"

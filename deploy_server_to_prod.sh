@@ -24,7 +24,9 @@ MAX_OPEN_FILES=60000
 IMAGE_STAMP="$(date +%Y%m%d-%H%M)"
 DEPLOY_STAMP="$(date +%Y%m%d_%H%M%S)"
 JOB_LINE="Payment re-check job is on"
+API_CONTAINERS=1   # the main API runs exactly 1 container (replicas: 1 in the compose file): Socket.IO sessions must not jump between containers
 WAIT_SECONDS="${DEPLOY_WAIT_SECONDS:-120}"
+RETRY_SECONDS="${DEPLOY_RETRY_SECONDS:-30}"   # between pull + up tries (Watchtower)
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 say()  { echo -e "$*"; }
@@ -50,9 +52,9 @@ way_back() {
   local any=0
   if [ "$pushed" = 1 ] || [ "$uk_changed" = 1 ]; then
     any=1
-    say "  Main API ($UK): put the old image back as :latest (Watchtower then keeps it), then recreate the container:"
+    say "  Main API ($UK): put the old image back as :latest (Watchtower then keeps it), then recreate it ($API_CONTAINERS container):"
     say "    docker buildx imagetools create -t $REPO:latest $REPO@$OLD_DIGEST"
-    say "    ssh $UK 'cd $UK_DIR && docker compose pull $UK_SVC && docker compose up -d --no-deps --force-recreate $UK_SVC'"
+    say "    ssh $UK 'cd $UK_DIR && docker compose pull $UK_SVC && docker compose up -d --no-deps --force-recreate --scale $UK_SVC=$API_CONTAINERS $UK_SVC'"
     if [ "$uk_changed" = 0 ]; then
       say "    (The container was not recreated by this script, but :latest already points to the new image,"
       say "     so Watchtower may switch to it on its own, with the old settings.)"
@@ -126,30 +128,60 @@ EOF
 # Finds the ONE running container started from the ghcr image by docker compose in the folder. Read only.
 uk_find() { cat <<'EOF'
 set -euo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
 D="$1"; REPO="$2"
 [ -d "$D" ] || { echo "  $D is missing"; exit 1; }
 docker info >/dev/null 2>&1 || { echo "  $(id -un) cannot use Docker"; exit 1; }
 rows="$(docker ps --format '{{.Names}}|{{.Image}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}' \
   | awk -F'|' -v r="$REPO" '$2 == r || index($2, r ":") == 1' || true)"
 n="$(printf '%s\n' "$rows" | grep -c . || true)"
-if [ "$n" != 1 ]; then echo "  Expected 1 running container from $REPO, found $n:"; printf '%s\n' "$rows" | sed 's/^/    /'; exit 1; fi
-IFS='|' read -r name image svc wd <<< "$rows"
-[ "$wd" = "$D" ] && [ -n "$svc" ] || { echo "  $name was not started by docker compose in $D (service '$svc', folder '$wd')"; exit 1; }
-case "$image" in "$REPO"|"$REPO:latest") ;; *) echo "  $name uses $image, not :latest: a new push would not reach it"; exit 1;; esac
+[ "$n" -ge 1 ] || { echo "  No running container from $REPO"; exit 1; }
+# One or more containers, all from the same compose service, folder and image
+for f in 2 3 4; do
+  if [ "$(printf '%s\n' "$rows" | cut -d'|' -f$f | sort -u | grep -c .)" != 1 ]; then
+    echo "  The $n containers from $REPO are not all from the same compose service, folder and image:"; printf '%s\n' "$rows" | sed 's/^/    /'; exit 1
+  fi
+done
+IFS='|' read -r first image svc wd <<< "$(printf '%s\n' "$rows" | head -n 1)"
+[ "$wd" = "$D" ] && [ -n "$svc" ] || { echo "  $first was not started by docker compose in $D (service '$svc', folder '$wd')"; exit 1; }
+case "$image" in "$REPO"|"$REPO:latest") ;; *) echo "  The $svc containers use $image, not :latest: a new push would not reach them"; exit 1;; esac
 grep -q '"ghcr.io"' ~/.docker/config.json 2>/dev/null || { echo "  $(id -un) is not logged in to ghcr.io on this server (docker login ghcr.io -u okpaleke34)"; exit 1; }
-id="$(docker inspect -f '{{.Image}}' "$name")"
-dig="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id" | grep "^$REPO@" | head -n 1 | cut -d@ -f2 || true)"
-[ -n "$dig" ] || { echo "  The running image of $name has no ghcr digest: there would be no exact way back"; exit 1; }
-echo "SVC=$svc"; echo "CTR=$name"; echo "OLD_DIGEST=$dig"
-echo "OLD_CREATED=$(docker inspect -f '{{.Created}}' "$name" | cut -c1-19)"
+digs=""
+for name in $(printf '%s\n' "$rows" | cut -d'|' -f1); do
+  id="$(docker inspect -f '{{.Image}}' "$name")"
+  dig="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id" | grep "^$REPO@" | head -n 1 | cut -d@ -f2 || true)"
+  [ -n "$dig" ] || { echo "  The running image of $name has no ghcr digest: there would be no exact way back"; exit 1; }
+  digs="$digs$dig"$'\n'
+done
+[ "$(printf '%s' "$digs" | sort -u | grep -c .)" = 1 ] || { echo "  The $n $svc containers run different images (an update half done?)"; exit 1; }
+echo "SVC=$svc"; echo "COUNT=$n"; echo "CTR=$(printf '%s\n' "$rows" | cut -d'|' -f1 | paste -sd, -)"
+echo "OLD_DIGEST=$(printf '%s' "$digs" | head -n 1)"
+echo "OLD_CREATED=$(docker inspect -f '{{.Created}}' "$first" | cut -c1-19)"
 echo "WATCHTOWER=$(docker ps --format '{{.Image}}' | grep -ci watchtower || true)"
+# replicas of the service in the compose file (read only; empty if not set). The file is never edited.
+F="$D/docker-compose.yaml"
+[ -f "$F" ] || { echo "  $F is missing"; exit 1; }
+replicas="$(awk -v svc="$svc" '
+  function ind(s) { match(s, /^ */); return RLENGTH }
+  /^[[:space:]]*(#|$)/ { next }
+  { i = ind($0) }
+  /^services:[[:space:]]*$/ { inS = 1; sI = -1; next }
+  inS && i == 0 { inS = 0 }
+  inS && sI < 0 { sI = i }
+  inS && i == sI { cur = ($0 ~ ("^ *" svc ":[[:space:]]*$")); next }
+  inS && cur && i > sI && $0 ~ /^ *replicas:[[:space:]]*[0-9]+/ { sub(/^ *replicas:[[:space:]]*/, ""); sub(/[^0-9].*$/, ""); print; exit }
+' "$F")"
+echo "REPLICAS=$replicas"
 EOF
 }
 
 de_find() { cat <<'EOF'
 set -euo pipefail
-D="$1"
-[ -d "$D" ] || { echo "  $D is missing"; exit 1; }
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
+D="$1"; B="$2"
+[ -d "$D" ] && [ -w "$D" ] || { echo "  $D is missing or not writable by $(id -un). Once, as root: chown $(id -un): $D"; exit 1; }
+[ -d "$B" ] && [ -w "$B" ] || { echo "  $B is missing or not writable by $(id -un). Once, as root: mkdir -p $B && chown $(id -un): $B"; exit 1; }
+command -v unzip >/dev/null || { echo "  unzip is missing on this server. Once, as root: apt-get install -y unzip"; exit 1; }
 docker info >/dev/null 2>&1 || { echo "  $(id -un) cannot use Docker"; exit 1; }
 docker inspect -f '{{.Image}}' oddsplug_api >/dev/null 2>&1 || { echo "  The container oddsplug_api is not there"; exit 1; }
 echo "DE_IMAGE=$(docker inspect -f '{{.Image}}' oddsplug_api | cut -c1-19)"
@@ -162,7 +194,7 @@ read_kv() {
   local line k v
   while IFS= read -r line; do
     case "$line" in
-      SVC=*|CTR=*|OLD_DIGEST=*|OLD_CREATED=*|WATCHTOWER=*|DE_IMAGE=*|DE_CREATED=*)
+      SVC=*|CTR=*|COUNT=*|REPLICAS=*|OLD_DIGEST=*|OLD_CREATED=*|WATCHTOWER=*|DE_IMAGE=*|DE_CREATED=*)
         k="${line%%=*}"; v="${line#*=}"
         case "$k" in SVC) k=UK_SVC;; CTR) k=UK_CTR;; esac
         printf -v "$k" '%s' "$v";;
@@ -216,24 +248,26 @@ connect "$UK" "$UK_USER" "the UK server (main API api.oddsplug.com)" "check its 
 rbash "$UK" "$UK_ENV" "${NEEDED[@]}" < <(env_names_check) || die "  Settings in $UK_ENV are not complete (above)."
 rbash "$UK" "$UK_DIR" "$REPO" < <(uk_find) > "$WORK/uk" || { cat "$WORK/uk"; die "  The main API on $UK cannot be deployed safely (above)."; }
 read_kv "$WORK/uk"
-[ -n "$UK_SVC" ] && [ -n "$UK_CTR" ] && [ -n "$OLD_DIGEST" ] || die "  Could not read the running service, container and image on $UK."
-info "running: service $UK_SVC, container $UK_CTR, $REPO@${OLD_DIGEST:0:19}…, created $OLD_CREATED"
+[ -n "$UK_SVC" ] && [ -n "$UK_CTR" ] && [ -n "$OLD_DIGEST" ] && [ "${COUNT:-0}" -ge 1 ] || die "  Could not read the running service, container and image on $UK."
+[ "${REPLICAS:-}" = "$API_CONTAINERS" ] || die "  In $UK_DIR/docker-compose.yaml the $UK_SVC service has replicas: ${REPLICAS:-(not set)}. Set it to replicas: $API_CONTAINERS by hand first (this script never edits that file)."
+info "compose file: $UK_SVC replicas: $REPLICAS"
+info "running: service $UK_SVC, $COUNT container(s) ($UK_CTR), $REPO@${OLD_DIGEST:0:19}…, created $OLD_CREATED"
 
 say "Backup API server:"
 connect "$DE" "$DE_USER" "the German server (backup API oes1.oddsplug.com)" "check its settings and the running API, then deploy it"
 rbash "$DE" "$DE_ENV" "${NEEDED[@]}" < <(env_names_check) || die "  Settings in $DE_ENV are not complete (above)."
-rbash "$DE" "$DE_DIR" < <(de_find) > "$WORK/de" || { cat "$WORK/de"; die "  The backup API on $DE cannot be deployed (above)."; }
+rbash "$DE" "$DE_DIR" "$R/opt/oddsplug_backups" < <(de_find) > "$WORK/de" || { cat "$WORK/de"; die "  The backup API on $DE cannot be deployed (above)."; }
 read_kv "$WORK/de"
-info "running: container oddsplug_api, image ${DE_IMAGE}…, created $DE_CREATED"
+info "running: container oddsplug_api, image ${DE_IMAGE}…, created $DE_CREATED; $DE_DIR and $R/opt/oddsplug_backups writable, unzip there"
 
 say ""
 say "${BOLD}WHAT WILL BE DEPLOYED${NC}"
 info "Commit:  $(git log -1 --format='%h %s (%cd)' --date=short)"
 info "Image:   $REPO:$IMAGE_STAMP (and :latest), built now for amd64 + arm64"
-info "1. Main API   api.oddsplug.com  : $UK $UK_DIR, pull + recreate ONLY service $UK_SVC (new settings from .env-api)"
+info "1. Main API   api.oddsplug.com  : $UK $UK_DIR, pull + recreate ONLY service $UK_SVC, containers $COUNT -> $API_CONTAINERS (new settings from .env-api)"
 info "2. Backup API oes1.oddsplug.com : $DE $DE_DIR, build there + recreate service api (folder backup.$DEPLOY_STAMP)"
 say "${BOLD}WHAT RUNS NOW${NC}"
-info "Main API:   $UK_CTR, $REPO@$OLD_DIGEST (created $OLD_CREATED)"
+info "Main API:   $COUNT container(s) $UK_CTR, $REPO@$OLD_DIGEST (created $OLD_CREATED)"
 info "Backup API: oddsplug_api, image $DE_IMAGE… (created $DE_CREATED)"
 info "Watchtower on $UK: $([ "${WATCHTOWER:-0}" -gt 0 ] && echo running || echo 'not seen')"
 say "${BOLD}WAY BACK${NC}"
@@ -252,29 +286,48 @@ info "pushed $REPO:$IMAGE_STAMP = $NEW_DIGEST"
 step 2
 connect "$UK" "$UK_USER" "the UK server (main API api.oddsplug.com)" "pull the new image and recreate the main API container"
 uk_changed=1
-rbash "$UK" "$UK_DIR" "$UK_SVC" <<'EOF'
+rbash "$UK" "$UK_DIR" "$UK_SVC" "$API_CONTAINERS" "$RETRY_SECONDS" <<'EOF'
 set -euo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
 cd "$1"
-docker compose pull "$2"
-docker compose up -d --no-deps --force-recreate "$2"
+for try in 1 2 3; do
+  if docker compose pull "$2" && docker compose up -d --no-deps --force-recreate --scale "$2=$3" "$2"; then exit 0; fi
+  # Watchtower (left alone) may be replacing the same containers right now: "name already in use", "no such container"
+  if [ "$try" -lt 3 ]; then echo "  pull + up failed (try $try of 3); again in $4 s"; sleep "$4"; fi
+done
+echo "  pull + up failed 3 times."; exit 1
 EOF
 
 step 3
 connect "$UK" "$UK_USER" "the UK server (main API api.oddsplug.com)" "check the new main API"
-rbash "$UK" "$UK_DIR" "$UK_SVC" "$REPO" "$NEW_DIGEST" "$JOB_LINE" "$WAIT_SECONDS" <<'EOF'
+rbash "$UK" "$UK_DIR" "$UK_SVC" "$REPO" "$NEW_DIGEST" "$JOB_LINE" "$WAIT_SECONDS" "$API_CONTAINERS" <<'EOF'
 set -euo pipefail
-cd "$1"; SVC="$2"; REPO="$3"; NEW="$4"; JOB="$5"; WAIT="$6"
-cid="$(docker compose ps -q "$SVC")"
-[ -n "$cid" ] && [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ] || { echo "  The $SVC container is not running."; exit 1; }
-img="$(docker inspect -f '{{.Image}}' "$cid")"
-docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$img" | grep -qx "$REPO@$NEW" \
-  || { echo "  The $SVC container does not run the new image $REPO@$NEW."; exit 1; }
-echo "  the running image is the new one ($REPO@${NEW:0:19}…)"
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
+cd "$1"; SVC="$2"; REPO="$3"; NEW="$4"; JOB="$5"; WAIT="$6"; WANT="$7"
+# Wait until it is right (Watchtower or a slow start may still be changing the containers)
 t0=$SECONDS
-until [ "$(docker exec "$cid" sh -c 'grep -F "$1" logs/combined.log 2>/dev/null | grep -cF "\"container\":\"$HOSTNAME\""' sh "$JOB" || true)" -ge 1 ]; do
-  [ $((SECONDS - t0)) -lt "$WAIT" ] || { echo "  The main API log does not say \"$JOB\"."; exit 1; }
+while :; do
+  why=""
+  ids="$(docker compose ps -q "$SVC" 2>/dev/null || true)"
+  n="$(printf '%s\n' "$ids" | grep -c . || true)"
+  if [ "$n" != "$WANT" ]; then why="$n $SVC containers run, $WANT expected."
+  else
+    for cid in $ids; do
+      if [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || true)" != true ]; then why="The $SVC container $cid is not running."; break; fi
+      img="$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true)"
+      if ! docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null | grep -qx "$REPO@$NEW"; then
+        why="The $SVC container $cid does not run the new image $REPO@$NEW."; break
+      fi
+      # only a number of 1 or more passes (docker exec fails while a container restarts: empty, not 0)
+      jobs="$(docker exec "$cid" sh -c 'grep -F "$1" logs/combined.log 2>/dev/null | grep -cF "\"container\":\"$HOSTNAME\""' sh "$JOB" 2>/dev/null || true)"
+      if ! [ "${jobs:-0}" -ge 1 ] 2>/dev/null; then why="The main API log of $cid does not say \"$JOB\"."; break; fi
+    done
+  fi
+  [ -n "$why" ] || break
+  [ $((SECONDS - t0)) -lt "$WAIT" ] || { echo "  $why"; exit 1; }
   sleep 3
 done
+echo "  $n $SVC container(s) run the new image ($REPO@${NEW:0:19}…)"
 echo "  the main API log says: $JOB"
 EOF
 wait_sports "$API_URL"

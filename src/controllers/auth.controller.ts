@@ -417,8 +417,17 @@ export const googleLogin = async (req: Request, res: Response) => {
       const takeOver = !wasVerified
       const endedAt = new Date(Math.floor(Date.now() / 1000) * 1000) // whole second: tokens made below are not older
       // Link it (and mark the email verified: Google verified it).
-      const verifications = Array.isArray(existing.verifications) ? existing.verifications.map((v: any) =>
-        v?.type === "email" && !(v.verifiedOn instanceof Date) ? { ...v, verifiedOn: new Date() } : v) : existing.verifications;
+      // Afterwards there is always an email entry for THIS address (exactly as saved) with a Date: otherwise the
+      // email would still look unverified and every later Google login would take over again (and remove a
+      // password set since). An entry for another address is left as it is, never marked verified.
+      const linkedAt = new Date();
+      const before: any[] = Array.isArray(existing.verifications) ? existing.verifications : [];
+      const hasOwn = before.some((v: any) => v?.type === "email" && v.value === existing.email);
+      const verifications = [
+        ...before.map((v: any) =>
+          v?.type === "email" && v.value === existing.email && !(v.verifiedOn instanceof Date) ? { ...v, verifiedOn: linkedAt } : v),
+        ...(hasOwn ? [] : [{ type: "email", value: existing.email, verifiedOn: linkedAt }]),
+      ];
       const authId = new mongoose.Types.ObjectId(existing.id as string);
       const subscriptionService = new SubscriptionService()
       const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})

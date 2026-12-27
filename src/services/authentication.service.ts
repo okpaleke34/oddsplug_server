@@ -1,5 +1,6 @@
 import db from '../infrastructure/index';
 import AuthenticationModel from '../infrastructure/mongodb/models/authentication.model';
+import { ActivePlans, fromPlanRows } from './access.service';
 import bcrypt from 'bcryptjs';
 import { IAuthentication,IAuthenticationOptional } from '../infrastructure/mongodb/models/authentication.model';
 import { IResponse, IUserDTO } from '../types/global';
@@ -65,7 +66,7 @@ export default class AuthService {
    * Each row carries the user's alert settings so the caller can decide (rules, or the old "alert at %" level).
    * Pass `authId` to look at one account only.
    */
-  public async getAlertDevices(authId?: any): Promise<{ authId: string; subscription: any; arbitrageAlert: number | null; alertRules: any[]; timezone: string }[]> {
+  public async getAlertDevices(authId?: any): Promise<{ authId: string; subscription: any; arbitrageAlert: number | null; alertRules: any[]; timezone: string; settings: any; plans: ActivePlans }[]> {
     const aggregate: any[] = [
       ...(authId ? [{ $match: { _id: authId } }] : []),
       { $unwind: '$devices' }, // one row for each device
@@ -92,7 +93,8 @@ export default class AuthService {
           let: { authId: '$_id' },
           pipeline: [
             { $match: { $expr: { $eq: ['$authId', '$$authId'] }, status: 1, endDate: { $gte: new Date() } } },
-            { $limit: 1 }
+            { $lookup: { from: 'plans', localField: 'planId', foreignField: '_id', as: 'plan' } },
+            { $project: { region: { $ifNull: ['$region', 'NG'] }, endDate: 1, durationInDays: { $ifNull: [{ $arrayElemAt: ['$plan.durationInDays', 0] }, 0] } } },
           ],
           as: 'activePlan'
         }
@@ -105,6 +107,11 @@ export default class AuthService {
           'userSettings.arbitrageAlert': 1,
           'userSettings.alertRules': 1,
           'userSettings.timezone': 1,
+          'userSettings.region': 1,
+          'userSettings.bookmakers': 1,
+          'userSettings.disabledBookmakers': 1,
+          'userSettings.borrowedBookmakers': 1,
+          activePlan: 1,
         }
       }
     ];
@@ -118,6 +125,8 @@ export default class AuthService {
         arbitrageAlert: typeof doc.userSettings?.arbitrageAlert === 'number' ? doc.userSettings.arbitrageAlert : null,
         alertRules: Array.isArray(doc.userSettings?.alertRules) ? doc.userSettings.alertRules : [],
         timezone: typeof doc.userSettings?.timezone === 'string' ? doc.userSettings.timezone : 'UTC',
+        settings: doc.userSettings ?? {},
+        plans: fromPlanRows(doc.activePlan ?? []),
       }));
   }
 

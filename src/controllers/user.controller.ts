@@ -18,6 +18,11 @@ import UserSettingService from '../services/user-setting.service';
 import ArbitrageService from '../services/arbitrage.service';
 import ReferralService from '../services/referral.service';
 import { SORT_OPTIONS } from './bet.controller';
+import { myAccess } from './region.controller';
+import { accessFor, activePlansOf } from '../services/access.service';
+import { getCatalog, isOpenRegion, priceFor, DEFAULT_REGION } from '../services/catalog.service';
+import PlanModel from '../infrastructure/mongodb/models/plan.model';
+import SubscriptionModel from '../infrastructure/mongodb/models/subscription.model';
 import { sanitizeAlertRules, MAX_ALERT_RULES } from '../utils/alert-rules';
 import { sendTestPush } from './bot.controller';
 
@@ -369,7 +374,8 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
       const currency = currencyOfSettings(userSettings)
       const profit = await userBetService.getProfitOverview(authId, timezone, startsAt, 30, currency)
 
-      const myBookmakers: string[] = Array.isArray(userSettings?.bookmakers) ? userSettings.bookmakers : []
+      const access = await accessFor(userSettings, await activePlansOf(authId))
+      const myBookmakers: string[] = access.allowed
       const mySports: string[] = Array.isArray(userSettings?.sports) ? userSettings.sports : []
       const live = await new ArbitrageService().getLiveSummary(mySports, myBookmakers)
 
@@ -390,7 +396,9 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
           alertAt: Number.isFinite(alertAt) && alertAt < 100 ? alertAt : null, // 100 is how "Off" is saved
           oddType: userSettings?.oddType ?? 'decimal',
           timezone,
-          bookmakers: { selected: myBookmakers.length, total: ourBookmakers.length, off: ourBookmakers.map(b => b.name).filter(n => !myBookmakers.includes(n)) },
+          bookmakers: { selected: access.available.filter((b) => !access.disabled.includes(b.name)).length, total: access.available.length, off: access.available.map((b) => b.name).filter((n) => access.disabled.includes(n)), borrowed: access.borrowed.map((b) => b.name) },
+          regions: access.regions,
+          homeRegion: access.homeRegion,
           sports: { selected: mySports.length, total: ourSports.length, off: ourSports.map(x => x.name).filter(n => !mySports.includes(n)) },
         },
         setup: {
@@ -430,7 +438,8 @@ export const betSettingsInit = async (req: AuthRequest, res: Response) => {
     if(userSettings.length == 1){
       settings = userSettings[0]
     }
-    res.status(200).json({"status":true,data:{settings, bookmakers:ourBookmakers, sports:ourSports, defClonedBookmakers: cloneBookmakers }});
+    const access = await myAccess(authId, settings)
+    res.status(200).json({"status":true,data:{settings, bookmakers:ourBookmakers, sports:ourSports, defClonedBookmakers: cloneBookmakers, access }});
 
   }
   catch (error: any) {
@@ -591,6 +600,25 @@ export const updateBetSettings = async (req: AuthRequest, res: Response) => {
     if ('sortBy' in settings && !SORT_OPTIONS.includes(settings.sortBy)) delete settings.sortBy // only a sort the page offers
     if ('timezone' in settings && !validTimezone(settings.timezone)) delete settings.timezone // only a real time zone name
     if ('currency' in settings) { const code = validCurrency(settings.currency); if (code) settings.currency = code; else delete settings.currency } // only a listed currency
+    // changed only through their own endpoints
+    delete settings.borrowedBookmakers; delete settings.borrowLocks; delete settings.regionPrompt; delete settings.telegramLink; delete settings.authId
+    if ('region' in settings) {
+      const code = await isOpenRegion(settings.region)
+      if (code) { settings.region = code; settings.regionPrompt = 'changed' } else delete settings.region
+    }
+    if ('disabledBookmakers' in settings) {
+      const known = (await getCatalog()).bookmakers.map((b) => b.name)
+      settings.disabledBookmakers = Array.isArray(settings.disabledBookmakers)
+        ? Array.from(new Set(settings.disabledBookmakers.filter((n: unknown) => typeof n === 'string' && known.includes(n as string))))
+        : []
+    }
+    if ('region' in settings || 'disabledBookmakers' in settings) {
+      // keep the old "on" list in step too (older code and the production server still read it)
+      const [current] = await new UserSettingService().getUserSetting({authId: req.auth?._id})
+      const merged: any = { ...(current as any)?._doc ?? current ?? {}, ...settings }
+      const access = await accessFor(merged, await activePlansOf(req.auth?._id))
+      settings.bookmakers = access.available.filter((b) => !access.disabled.includes(b.name)).map((b) => b.name)
+    }
     const authId = req.auth?._id
     const userSettingService = new UserSettingService()
     const updateSettings = await userSettingService.updateUserSetting({authId},{...settings})
@@ -609,18 +637,26 @@ export const updateBetSettings = async (req: AuthRequest, res: Response) => {
 
 export const pay4Subscription = async (req: AuthRequest, res: Response) => {
   try {
-    
     const subscribe = req.body;
     const auth = req.auth
-    const startDate = new Date();
+    // A plan is bought for one region; people can hold plans for several regions at the same time
+    const regionCode = (await isOpenRegion(subscribe.region ?? subscribe.plan?.region)) ?? DEFAULT_REGION // the payment buttons send it inside the plan
+    const region = (await getCatalog()).regions.find((r) => r.code === regionCode)
+    const plan: any = subscribe?.plan?._id ? await PlanModel.findById(subscribe.plan._id).lean() : null
+    if (!plan || !region) return res.status(400).json({"status":false, message: "Choose a plan and a region" });
+    const price = priceFor(plan, region)
+    if (!price) return res.status(400).json({"status":false, message: `The ${plan.name} plan is not sold in ${region.name}` });
+    // a new plan for a region that already has one starts when that one ends
+    const running: any = await SubscriptionModel.findOne({ authId: auth._id, status: 1, endDate: { $gte: new Date() }, $or: [{ region: regionCode }, ...(regionCode === DEFAULT_REGION ? [{ region: { $exists: false } }] : [])] }).sort({ endDate: -1 }).lean()
+    const startDate = running ? new Date(running.endDate) : new Date();
     const endDate = new Date(startDate);
-    const { userAgent, IpInfo } = await createUserAgent(req);
-    endDate.setDate(startDate.getDate() + Number(subscribe.plan.durationInDays));
-    const newSubscription = {authId:auth._id, planId:new mongoose.Types.ObjectId(subscribe.plan._id), amount:subscribe.plan.amount, currency:subscribe.plan.currency, startDate, endDate, transactionId:subscribe.transactionId, paymentMethod:subscribe.paymentMethod, paymentDate:startDate, status:subscribe.isSuccessful?1:-2,IPAddress:userAgent.ip,transactionData:subscribe.transactionData }
+    endDate.setDate(startDate.getDate() + Number(plan.durationInDays));
+    const { userAgent } = await createUserAgent(req);
+    const newSubscription = {authId:auth._id, planId:new mongoose.Types.ObjectId(String(plan._id)), amount:price.amount, currency:price.currency, region:regionCode, startDate, endDate, transactionId:subscribe.transactionId, paymentMethod:subscribe.paymentMethod, paymentDate:new Date(), status:subscribe.isSuccessful?1:-2,IPAddress:userAgent.ip,transactionData:subscribe.transactionData }
     const subscriptionService = new SubscriptionService()
     const createSubscription = await subscriptionService.createSubscription(newSubscription)
     if(createSubscription){
-      const alert = `💰New subscription 🤑\n User paid ${subscribe.plan.currency}${subscribe.plan.amount} using ${subscribe.paymentMethod}`
+      const alert = `💰New subscription 🤑\n User paid ${price.currency}${price.amount} for ${plan.name} in ${region.name} using ${subscribe.paymentMethod}`
       await sendTelegramAlert(alert)
       // The first paid plan of an invited user gives their inviter free days (never fails the payment)
       const reward = await new ReferralService().rewardInviter(auth._id, { _id: createSubscription._id, planId: newSubscription.planId, currency: newSubscription.currency, amount: Number(newSubscription.amount), status: newSubscription.status })
@@ -633,10 +669,9 @@ export const pay4Subscription = async (req: AuthRequest, res: Response) => {
   }
   catch (error: any) {
     logger.error(error.message);
-    res.status(500).json({"status":false,  message: error.message });  
+    res.status(500).json({"status":false,  message: error.message });
   }
 }
-
 
 export const getSubscriptionHistory = async (req: AuthRequest, res: Response) => {
   try {

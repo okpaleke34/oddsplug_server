@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { authenticateUserToken } from '../middlewares/auth.middleware';
 import * as user from '../controllers/user.controller';
+import * as region from '../controllers/region.controller';
 import useragent from "express-useragent";
 
 const router = Router();
 
 router.get("/plans",user.getActivePlans);
+router.get("/regions",region.listRegions); // public: regions, their bookmakers and prices
 router.get("/recommendations",user.getRecommendations);
 router.get("/recommendation/:recommendationId",user.getRecommendation);
 router.post("/support",useragent.express(),user.submitSupport);
@@ -16,6 +18,12 @@ router.use(authenticateUserToken);
 
 router.get("/dashboard",user.dashboardInit);
 router.get("/bet-settings",user.betSettingsInit);
+router.get("/access",region.getMyAccess);
+router.post("/borrow",region.borrowBookmaker);
+router.get("/region-status",region.regionStatus);
+router.post("/region-choice",region.regionChoice);
+router.post("/telegram/link",region.telegramLink);
+router.post("/telegram/disconnect",region.telegramDisconnect);
 router.get("/alert-rules",user.getAlertRules);
 router.post("/alert-rules",user.saveAlertRules);
 router.post("/alert-rules/test",user.testAlertPush);

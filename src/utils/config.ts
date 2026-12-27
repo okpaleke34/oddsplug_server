@@ -43,6 +43,8 @@ const config = {
     botCookieSecret: process.env.BOT_COOKIE_SECRET || "",
     // OAuth client id used for "Continue with Google" (the same client id the website uses, it is public)
     googleClientId: process.env.GOOGLE_CLIENT_ID || process.env.AUTH_GOOGLE_ID || "",
+    // Public address of this API (for the Telegram webhook). Set API_PUBLIC_URL in development.
+    apiPublicURL: (process.env.API_PUBLIC_URL || "https://api.oddsplug.com").replace(/\/+$/, ""),
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",
     telegramAlertBot: process.env.TELEGRAM_ODDSPLUGALERT_BOT_TOKEN || "",
     telegramCEOChatID: process.env.TELEGRAM_CEO_CHAT_ID || "",

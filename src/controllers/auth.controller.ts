@@ -7,6 +7,7 @@ import fs from "fs"
 import { OAuth2Client } from 'google-auth-library';
 import AuthenticationModel from '../infrastructure/mongodb/models/authentication.model';
 import { currencyForCountry } from '../utils/currency';
+import { getCatalog, isOpenRegion, DEFAULT_REGION } from '../services/catalog.service';
 import { sanitizeFirstTouch, classifySource } from '../utils/first-touch';
 import ReferralService from '../services/referral.service';
 import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers,ourSports, sendMail, sendTelegramAlert, generateUsernameVariations, getIpInfo, upsertVerification, createToken } from '../utils/helpers';
@@ -134,13 +135,14 @@ type NewUserInput = {
   hashedPassword?: string | null;          // none for someone who only signs in with Google
   referralCode?: unknown;                  // the ?ref= invite code, if any
   firstTouch?: unknown;                    // where the browser first came from (utm tags, referring site)
+  region?: unknown;                        // the region (country) they chose at sign up
   emailVerified?: boolean;                 // true when Google has already verified the address
   oauth?: { isOnlyLogin: boolean; details: { name: string; email: string; image: string; service: string; id: string } };
 };
 
 // Creates an account with everything a new user needs and returns the login tokens.
 // From the moment the account exists it is never removed: every later step logs its own error and the sign up carries on.
-const createNewUser = async (req: Request, { email, hashedPassword = null, referralCode, firstTouch, emailVerified = false, oauth }: NewUserInput) => {
+const createNewUser = async (req: Request, { email, hashedPassword = null, referralCode, firstTouch, region, emailVerified = false, oauth }: NewUserInput) => {
     const authService = new AuthService();
 
     // Generate username from email address
@@ -161,6 +163,9 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
     
     const { userAgent, IpInfo } = await createUserAgent(req);
     const timezone = IpInfo?.timezone
+    // Their region: what they chose at sign up, else their country if we serve it, else Nigeria
+    const homeRegion = (await isOpenRegion(region)) ?? (await isOpenRegion(IpInfo?.countryCode)) ?? DEFAULT_REGION
+    const homeCurrency = (await getCatalog()).regions.find((r) => r.code === homeRegion)?.currency ?? currencyForCountry(IpInfo?.countryCode)
     // const { country, city, zip: postalCode, regionName: state, timezone } = IpInfo ?? {};
     // const address = {
     //   address: "",
@@ -204,7 +209,7 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
     const bookmakers = ourBookmakers.map(b => b.name)
     const sports = ourSports.map(s => s.name)
     const userSettingService = new UserSettingService()
-    const userSettingAccount = await attempt(`create the user settings of ${who}`, () => userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:timezone || "Africa/Lagos",currency:currencyForCountry(IpInfo?.countryCode),oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]}), 2);
+    const userSettingAccount = await attempt(`create the user settings of ${who}`, () => userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:timezone || "Africa/Lagos",currency:homeCurrency,region:homeRegion,regionPrompt:"chosen",disabledBookmakers:[],oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]}), 2);
     if(!userSettingAccount) logger.error(`Registration: ${who} has no user settings, they must be created by hand`);
 
     // Access token is sent as a header with any request that needs authentication, it is not visible in the request. irt expires every 15 minutes so it is set and refreshed every time
@@ -266,7 +271,7 @@ export const register = async (req: Request, res: Response) => {
       return;
     }
 
-    const { accessToken, refreshToken, user } = await createNewUser(req, { email, hashedPassword, referralCode: req.body.referralCode, firstTouch: req.body.firstTouch });
+    const { accessToken, refreshToken, user } = await createNewUser(req, { email, hashedPassword, referralCode: req.body.referralCode, firstTouch: req.body.firstTouch, region: req.body.region });
     // Set the refresh token in the cookie
     res.cookie('refreshToken', refreshToken, { httpOnly: true, secure: config.env !== "development" });
     res.json({ status:true, accessToken, refreshToken, user });
@@ -395,7 +400,7 @@ export const googleLogin = async (req: Request, res: Response) => {
 
     let result: { accessToken: string; refreshToken: string; user: any };
     if(!existing){
-      result = await createNewUser(req, { email, hashedPassword: null, referralCode, firstTouch: req.body.firstTouch, emailVerified: true, oauth: { isOnlyLogin: true, details } });
+      result = await createNewUser(req, { email, hashedPassword: null, referralCode, firstTouch: req.body.firstTouch, region: req.body.region, emailVerified: true, oauth: { isOnlyLogin: true, details } });
     }
     else {
       // A Google account already linked to this user must be the same Google account

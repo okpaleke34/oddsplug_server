@@ -6,6 +6,7 @@ import UtilityService from '../services/utility.service';
 import { verifyAccessToken } from '../middlewares/auth.middleware';
 import mongoose from 'mongoose';
 import { currencyOfSettings, DEFAULT_CURRENCY } from '../utils/currency';
+import { accessFor, activePlansOf } from '../services/access.service';
 import UserSettingService from '../services/user-setting.service';
 import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.model';
 
@@ -48,7 +49,7 @@ export const SORT_OPTIONS = ['day-percentage', 'percentage-desc', 'percentage-as
 // The odds formats a user can choose in Bet Settings (the page converts the decimal odds it receives)
 const ODD_TYPES = ['decimal', 'american', 'fractional', 'probability'];
 
-type Viewer = { isLoggedIn: boolean; userSetting: IUserSetting | null; timezone: string; oddType: string; currency: string };
+type Viewer = { isLoggedIn: boolean; userSetting: IUserSetting | null; timezone: string; oddType: string; currency: string; allowed: string[] };
 
 // Who is asking: a logged-in user (with their settings) or a visitor
 const getViewer = async (req: Request): Promise<Viewer> => {
@@ -57,15 +58,18 @@ const getViewer = async (req: Request): Promise<Viewer> => {
   const authId = user?.user?.id;
   // The browser sends its own time zone; it is used for visitors and for users who have not chosen one
   const browserTimezone = validTimezone(req.body?.timezone);
-  if (!authId) return { isLoggedIn: false, userSetting: null, timezone: browserTimezone ?? DEFAULT_TIMEZONE, oddType: 'decimal', currency: DEFAULT_CURRENCY };
+  if (!authId) return { isLoggedIn: false, userSetting: null, timezone: browserTimezone ?? DEFAULT_TIMEZONE, oddType: 'decimal', currency: DEFAULT_CURRENCY, allowed: [] };
   const [userSetting] = await new UserSettingService().getUserSetting({ authId: new mongoose.Types.ObjectId(authId as string) } as any);
   const saved: any = userSetting ?? {};
+  // Bookmakers of their regions minus the ones they turned off, plus borrowed ones (monthly plan)
+  const access = await accessFor(saved, await activePlansOf(authId));
   return {
     isLoggedIn: true,
     userSetting: userSetting ?? null,
     timezone: validTimezone(saved.timezone) ?? browserTimezone ?? DEFAULT_TIMEZONE,
     oddType: ODD_TYPES.includes(saved.oddType) ? saved.oddType : 'decimal',
     currency: currencyOfSettings(saved),
+    allowed: access.allowed,
   };
 };
 
@@ -98,9 +102,9 @@ const prepareForViewer = async (arbitrages: any[], viewer: Viewer) => {
   }
   if (!viewer.isLoggedIn) return anonymizeData(ready);
   const s: any = viewer.userSetting;
-  // A user without settings sees everything (before this, it crashed the request)
+  // Only arbitrages whose bookmakers are all in their regions (or borrowed), and their sports
   return filterArbitragesByUserSettings(ready, {
-    bookmakers: Array.isArray(s?.bookmakers) ? s.bookmakers : ourBookmakers.map((b) => b.name),
+    bookmakers: viewer.allowed,
     sports: Array.isArray(s?.sports) ? s.sports : ourSports.map((x) => x.name),
     clonedBookmakers: Array.isArray(s?.clonedBookmakers) ? s.clonedBookmakers : [],
   });

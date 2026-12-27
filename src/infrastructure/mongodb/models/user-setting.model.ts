@@ -19,6 +19,12 @@ export interface IUserSetting extends Document {
     alertRules: any[]; // push alert rules, see utils/alert-rules.ts
     sortBy?: string; // the home page sort they chose (see SORT_OPTIONS in bet.controller)
     currency?: string; // the currency they bet in (utils/currency.ts); saved on each bet
+    region?: string; // home region (country code); missing = NG
+    disabledBookmakers?: string[]; // bookmakers they turned off; every other bookmaker of their regions is on
+    borrowedBookmakers?: { name: string; since: Date }[]; // up to 3 from other regions, monthly plan only
+    borrowLocks?: Date[]; // a borrowed bookmaker removed frees its slot only after this date (7 days)
+    regionPrompt?: string; // 'chosen' at sign up, 'kept' or 'changed' after the region question; missing = not asked
+    telegramLink?: { token: string; expiresAt: Date } | null; // one-time code to connect their Telegram
 }
 
 const userSettingSchema: Schema = new Schema({
@@ -33,7 +39,13 @@ const userSettingSchema: Schema = new Schema({
     country: { type: Object, required: false },
     alertRules: { type: Array, required: false, default: [] },
     sortBy: { type: String, required: false },
-    currency: { type: String, required: false }
+    currency: { type: String, required: false },
+    region: { type: String, required: false },
+    disabledBookmakers: { type: [String], required: false, default: undefined },
+    borrowedBookmakers: { type: Array, required: false, default: undefined },
+    borrowLocks: { type: [Date], required: false, default: undefined },
+    regionPrompt: { type: String, required: false },
+    telegramLink: { type: Object, required: false }
 },
 { timestamps: true }
 );

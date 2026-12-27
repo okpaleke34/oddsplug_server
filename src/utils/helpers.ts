@@ -1019,7 +1019,10 @@ export const formatArbitragesForWebView = (arbitrages, marketsDefinition, timezo
     }
     arb.bookmakers = arb.bookmakers.map(bookmaker => {
       bookmaker.teams = bookmaker.home+" vs "+bookmaker.away
-      bookmaker.icon = scannedBookmakers[bookmaker.bookmaker.toLowerCase()]?.["icon"] ?? ""
+      // icon and site from the bookmaker list admins manage (falls back to the old list in code)
+      const listed = require('../services/catalog.service').findBookmaker(bookmaker.bookmaker)
+      bookmaker.icon = listed?.icon || scannedBookmakers[bookmaker.bookmaker.toLowerCase()]?.["icon"] || ""
+      if (listed?.link) bookmaker.link = bookmaker.link || listed.link
       bookmaker.market = bookmaker.market in marketKeys?marketKeys[bookmaker.market]:bookmaker.market
       return bookmaker
     })

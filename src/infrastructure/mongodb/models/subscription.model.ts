@@ -16,6 +16,7 @@ export interface ISubscription extends Document {
     paymentDate: Date;
     IPAddress: string;
     status: number;
+    region?: string; // country code the plan is for (missing on old plans = NG)
 }
 
 const subscriptionSchema: Schema = new Schema({
@@ -31,6 +32,7 @@ const subscriptionSchema: Schema = new Schema({
     paymentDate: { type: Date, required: true },
     IPAddress: { type: String, required: false },
     status: { type: Number, required: true, default:1, comment:"-2: failed, -1: suspended, 0: not active, 1:approved;"},
+    region: { type: String, required: false, comment:"NG, GH... the region this plan is for (missing = NG)" },
 },
 { timestamps: true }
 );

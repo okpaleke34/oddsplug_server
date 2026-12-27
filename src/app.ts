@@ -9,6 +9,7 @@ import busboyBodyParser  from 'busboy-body-parser';
 import moment from 'moment';
 import db from './infrastructure/index';
 import userRoutes from './routes/user.route';
+import { telegramWebhook } from './controllers/region.controller';
 import adminRoutes from './routes/admin.route';
 import betRoutes from './routes/bet.route';
 import authRoutes from './routes/auth.route';
@@ -150,6 +151,8 @@ function updateArbitrageStatus(){
 //     updateArbitrageStatus()
 // })
 
+// Telegram calls this for every message to the bot ("Connect Telegram"); the secret in the address keeps others out
+app.post('/v1/telegram/webhook/:secret', telegramWebhook);
 app.use('/v1/users/', userRoutes);
 app.use('/v1/admin/', adminRoutes);
 app.use('/v1/bet/', betRoutes);

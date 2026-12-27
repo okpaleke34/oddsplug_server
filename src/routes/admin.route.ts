@@ -2,6 +2,7 @@ import { Router } from 'express';
 import * as admin from '../controllers/admin.controller';
 import * as engine from '../controllers/engine.controller';
 import { authenticateAdminToken } from '../middlewares/auth.middleware';
+import * as catalog from '../controllers/catalog.controller';
 const router = Router();
 
 // console.log("hello from admin routes")
@@ -40,6 +41,12 @@ router.post("/administrators/set-role",admin.AdministratorSetRole);
 router.get("/users-list",admin.UsersList);
 router.get("/users-countries",admin.UsersCountries);
 router.get("/users-sources",admin.UsersSources);
+router.get("/catalog",catalog.getCatalogAdmin);
+router.post("/bookmakers",catalog.postBookmaker);
+router.post("/regions",catalog.postRegion);
+router.post("/region-prices",catalog.postRegionPrices);
+router.get("/telegram/webhook",catalog.getTelegramWebhook);
+router.post("/telegram/webhook",catalog.postTelegramWebhook);
 router.get("/user-page-info/:username",admin.UserPageInfo);
 
 router.get("/arbitrages-page-info",admin.arbitragesPageInfo);

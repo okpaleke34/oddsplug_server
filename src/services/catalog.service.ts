@@ -1,0 +1,171 @@
+import BookmakerModel from '../infrastructure/mongodb/models/bookmaker.model';
+import RegionModel from '../infrastructure/mongodb/models/region.model';
+import PlanModel from '../infrastructure/mongodb/models/plan.model';
+import { ourBookmakers } from '../utils/helpers';
+import logger from '../utils/logger';
+
+export type Bookmaker = { _id?: string; name: string; key: string; folder: string; icon: string; link: string; regions: string[]; status: number };
+export type Region = { _id?: string; code: string; name: string; currency: string; status: number };
+
+export const DEFAULT_REGION = 'NG';
+
+// Used until an admin saves the first change (then these are written to the database once)
+export const DEFAULT_REGIONS: Region[] = [
+  { code: 'NG', name: 'Nigeria', currency: 'NGN', status: 1 },
+  { code: 'GH', name: 'Ghana', currency: 'GHS', status: 1 },
+  { code: 'KE', name: 'Kenya', currency: 'KES', status: 1 },
+  { code: 'UG', name: 'Uganda', currency: 'UGX', status: 1 },
+  { code: 'TZ', name: 'Tanzania', currency: 'TZS', status: 1 },
+  { code: 'ZA', name: 'South Africa', currency: 'ZAR', status: 1 },
+];
+// Every bookmaker in the code today is a Nigerian site
+export const DEFAULT_BOOKMAKERS: Bookmaker[] = ourBookmakers.map((b: any) => ({
+  name: b.name,
+  key: String(b.folder).replace(/^_/, ''),
+  folder: b.folder,
+  icon: b.icon,
+  link: b.link,
+  regions: [DEFAULT_REGION],
+  status: b.status ?? 1,
+}));
+// Names users could choose before regions existed: their old "on" list is read against these only, so a
+// bookmaker added later is never mistaken for one they turned off
+export const LEGACY_BOOKMAKER_NAMES: string[] = ourBookmakers.map((b: any) => b.name);
+
+const KEEP_FOR_MS = 60_000;
+let cache: { at: number; bookmakers: Bookmaker[]; regions: Region[]; saved: boolean } | null = null;
+
+const plain = (doc: any) => ({ ...doc, _id: doc._id ? String(doc._id) : undefined });
+
+/** Bookmakers and regions: from the database, or the defaults while nothing was saved. Kept a minute. */
+export async function getCatalog(force = false) {
+  if (!force && cache && Date.now() - cache.at < KEEP_FOR_MS) return cache;
+  try {
+    const [bookmakers, regions] = await Promise.all([BookmakerModel.find().lean(), RegionModel.find().lean()]);
+    cache = {
+      at: Date.now(),
+      bookmakers: bookmakers.length ? (bookmakers as any[]).map(plain) : DEFAULT_BOOKMAKERS,
+      regions: regions.length ? (regions as any[]).map(plain) : DEFAULT_REGIONS,
+      saved: bookmakers.length > 0 || regions.length > 0,
+    };
+  } catch (error: any) {
+    logger.error(`Catalog: could not read bookmakers/regions: ${error?.message ?? error}`);
+    if (!cache) cache = { at: Date.now(), bookmakers: DEFAULT_BOOKMAKERS, regions: DEFAULT_REGIONS, saved: false };
+  }
+  return cache;
+}
+
+/** The last catalog read (or the defaults), for code that cannot wait (e.g. formatting a list). */
+export function getCatalogNow() {
+  if (!cache || Date.now() - cache.at > KEEP_FOR_MS) getCatalog().catch(() => undefined); // refresh in the background
+  return cache ?? { at: 0, bookmakers: DEFAULT_BOOKMAKERS, regions: DEFAULT_REGIONS, saved: false };
+}
+
+/** A bookmaker by the name used in arbitrages (or its scanner key), any letter case. */
+export function findBookmaker(nameOrKey: string): Bookmaker | undefined {
+  const wanted = String(nameOrKey ?? '').toLowerCase();
+  return getCatalogNow().bookmakers.find((b) => b.name.toLowerCase() === wanted || b.key.toLowerCase() === wanted);
+}
+
+/** Regions people can pick: open, and with at least one shown bookmaker (an empty region is no use yet). */
+export async function openRegions() {
+  const { regions, bookmakers } = await getCatalog();
+  return regions
+    .filter((r) => r.status === 1)
+    .map((r) => ({ ...r, bookmakers: bookmakers.filter((b) => b.status === 1 && b.regions.includes(r.code)) }))
+    .filter((r) => r.bookmakers.length > 0);
+}
+
+export async function isOpenRegion(code: unknown) {
+  const c = typeof code === 'string' ? code.toUpperCase() : '';
+  return (await openRegions()).some((r) => r.code === c) ? c : null;
+}
+
+// ---- Admin changes. The first change writes the defaults to the database, so nothing is lost.
+async function seedIfEmpty() {
+  if ((await BookmakerModel.estimatedDocumentCount()) === 0) {
+    await BookmakerModel.insertMany(DEFAULT_BOOKMAKERS.map(({ _id, ...b }) => b), { ordered: false }).catch(() => undefined);
+  }
+  if ((await RegionModel.estimatedDocumentCount()) === 0) {
+    await RegionModel.insertMany(DEFAULT_REGIONS.map(({ _id, ...r }) => r), { ordered: false }).catch(() => undefined);
+  }
+}
+
+export class CatalogError extends Error {}
+
+const cleanCodes = (codes: unknown) =>
+  Array.from(new Set((Array.isArray(codes) ? codes : []).filter((c) => typeof c === 'string' && /^[A-Za-z]{2}$/.test(c)).map((c) => c.toUpperCase())));
+
+export async function saveBookmaker(input: any) {
+  await seedIfEmpty();
+  const name = typeof input?.name === 'string' ? input.name.trim().slice(0, 60) : '';
+  if (!name) throw new CatalogError('The bookmaker needs a name (exactly as the scanner writes it)');
+  const key = (typeof input?.key === 'string' && input.key.trim() ? input.key.trim() : name).toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 40);
+  const regions = cleanCodes(input?.regions);
+  if (regions.length === 0) throw new CatalogError('Choose at least one region for the bookmaker');
+  const known = (await getCatalog(true)).regions.map((r) => r.code);
+  const unknown = regions.filter((r) => !known.includes(r));
+  if (unknown.length) throw new CatalogError(`Unknown region: ${unknown.join(', ')}. Add the region first.`);
+  const data = {
+    name,
+    key,
+    folder: typeof input?.folder === 'string' ? input.folder.trim().slice(0, 40) : key,
+    icon: typeof input?.icon === 'string' ? input.icon.trim().slice(0, 300) : '',
+    link: typeof input?.link === 'string' ? input.link.trim().slice(0, 300) : '',
+    regions,
+    status: input?.status === 0 ? 0 : 1,
+  };
+  const sameName = await BookmakerModel.findOne({ name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }).lean();
+  if (sameName && String((sameName as any)._id) !== String(input?._id ?? '')) throw new CatalogError(`A bookmaker called ${name} already exists`);
+  const saved = input?._id
+    ? await BookmakerModel.findByIdAndUpdate(input._id, data, { new: true }).lean()
+    : await BookmakerModel.create(data);
+  if (!saved) throw new CatalogError('Bookmaker not found');
+  await getCatalog(true);
+  return saved;
+}
+
+export async function saveRegion(input: any) {
+  await seedIfEmpty();
+  const code = typeof input?.code === 'string' ? input.code.trim().toUpperCase() : '';
+  if (!/^[A-Z]{2}$/.test(code)) throw new CatalogError('The region code is the 2-letter country code, e.g. GH');
+  const name = typeof input?.name === 'string' ? input.name.trim().slice(0, 60) : '';
+  if (!name) throw new CatalogError('The region needs a name');
+  const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
+  if (!/^[A-Z]{3}$/.test(currency)) throw new CatalogError('The currency is a 3-letter code, e.g. GHS');
+  const saved = await RegionModel.findOneAndUpdate(
+    { code },
+    { code, name, currency, status: input?.status === 0 ? 0 : 1 },
+    { new: true, upsert: true }
+  ).lean();
+  await getCatalog(true);
+  return saved;
+}
+
+/** Set one region's price on each plan (plans.cost holds one entry per region). amount null removes it. */
+export async function saveRegionPrices(regionCode: unknown, prices: unknown) {
+  const code = typeof regionCode === 'string' ? regionCode.toUpperCase() : '';
+  const region = (await getCatalog(true)).regions.find((r) => r.code === code);
+  if (!region) throw new CatalogError('Unknown region');
+  const list = Array.isArray(prices) ? prices : [];
+  for (const p of list) {
+    const plan: any = await PlanModel.findById(p?.planId);
+    if (!plan) continue;
+    const amount = p?.amount === null || p?.amount === '' ? null : Number(p.amount);
+    if (amount !== null && (!Number.isFinite(amount) || amount <= 0)) throw new CatalogError(`Enter a price above 0 for ${plan.name}`);
+    const cost = (Array.isArray(plan.cost) ? plan.cost : []).filter((c: any) => !costIsFor(c, region));
+    if (amount !== null) cost.push({ amount, currency: region.currency, country: region.name, region: region.code });
+    plan.cost = cost;
+    plan.markModified('cost');
+    await plan.save();
+  }
+}
+
+/** A plan price entry belongs to a region by code (new) or country name (older entries). */
+export const costIsFor = (cost: any, region: Region) =>
+  (cost?.region && String(cost.region).toUpperCase() === region.code) || (!cost?.region && cost?.country === region.name);
+
+export function priceFor(plan: any, region: Region) {
+  const cost = (Array.isArray(plan?.cost) ? plan.cost : []).find((c: any) => costIsFor(c, region));
+  return cost ? { amount: Number(cost.amount), currency: cost.currency ?? region.currency } : null;
+}

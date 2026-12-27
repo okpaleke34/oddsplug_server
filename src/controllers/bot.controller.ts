@@ -9,6 +9,8 @@ import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
 import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
+import { sendPersonalTelegramAlerts } from '../services/telegram-alerts.service';
+import { accessFor, arbitrageAllowed } from '../services/access.service';
 import { expireAndAnnounce, noteMissingComparedBookmakers } from '../services/arbitrage-expiry.service';
 import ExclusionRuleService from '../services/exclusion-rule.service';
 
@@ -20,7 +22,10 @@ export const sendNotificationService = async (title: string, body: string, arb: 
       const authService = new AuthService();
       const devices = await authService.getAlertDevices();
       const nowMs = Date.now()
-      const targets = devices.filter((d) => {
+      // only users who see every bookmaker of the arbitrage (their regions, turned-off list, borrowed)
+      const seen = await Promise.all(devices.map(async (d) => arb.bookmakers.length === 0 || arbitrageAllowed(arb.bookmakers, (await accessFor(d.settings, d.plans)).allowed)))
+      const targets = devices.filter((d, i) => {
+        if (!seen[i]) return false
         if(d.alertRules.length > 0){
           const matched = d.alertRules.find((rule: AlertRule) => ruleMatches(rule, arb, d.timezone, nowMs))
           // the hourly limit is only counted for a rule that matched
@@ -98,7 +103,9 @@ export const arbitrageLink = (arb: any) => {
     return `https://oddsplug.com/?${params.toString()}`
 }
 
-const pushArbitrage = async (arb: any) => {
+const pushArbitrage = async (arb: any, emitStatus = 'new') => {
+    // each connected user's own Telegram alert (their regions, rules and plan); not awaited, never throws
+    sendPersonalTelegramAlerts(arb, emitStatus)
     const title = `${arb.arbPercentage}% ${arb.sport} arbitrage`
     const names = arb.bookmakers.map((b: any) => b.bookmaker).join(" + ")
     const body = `${arb.bookmakers[0]?.teams ?? ""} · ${arb?.market?.name ?? arb.marketCode} · ${names}`
@@ -250,7 +257,7 @@ const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
 	
 
             if((emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
-                await pushArbitrage(postReadyArbitrage)
+                await pushArbitrage(postReadyArbitrage, emitStatus)
             }
             // Telegram: the arbitrage is > 2.0% and it is new or an expired arbitrage being updated and 1xbet is not one of the bookmakers
             if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
@@ -424,7 +431,7 @@ export const postArbitrages = async (req: Request, res: Response) => {
                     .map((bookmaker) => bookmaker.bookmaker.toLowerCase())
                     .includes("1xbet")
                 if ((emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
-                    await pushArbitrage(postReadyArbitrage)
+                    await pushArbitrage(postReadyArbitrage, emitStatus)
                 }
                 if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
 

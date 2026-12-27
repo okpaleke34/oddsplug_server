@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import SubscriptionModel from '../infrastructure/mongodb/models/subscription.model';
-import { getCatalog, DEFAULT_REGION, LEGACY_BOOKMAKER_NAMES, Bookmaker } from './catalog.service';
+import { getCatalog, findBookmaker, DEFAULT_REGION, LEGACY_BOOKMAKER_NAMES, Bookmaker } from './catalog.service';
 
 export const MAX_BORROWED = 3;
 export const BORROW_LOCK_DAYS = 7;
@@ -52,7 +52,11 @@ export type Access = {
   freeBorrowSlots: number;
   locks: Date[];
   allowed: string[];          // names they see arbitrages for
+  groups: Alternative[];      // sites that show the same odds, in their regions: they use one of each group
+  aliases: Record<string, string>; // site of a group -> the site of that group they use
 };
+
+export type Alternative = { key: string; group: string; region: string; members: string[]; chosen: string; on: boolean };
 
 /**
  * What a logged-in user sees: every bookmaker of their regions except the ones they turned off, plus up to
@@ -71,8 +75,37 @@ export async function accessFor(settings: any, plans: ActivePlans): Promise<Acce
     ? borrowedAll.filter((x) => shown.some((b) => b.name === x.name) && !available.some((b) => b.name === x.name))
     : [];
   const locks = borrowLocksOf(settings);
+
+  // Groups: sites of one group in one region show the same odds. They use one of them (their choice, else the
+  // one they kept on when they had turned the other off, else the group's main site); the group is off only
+  // when they turned all of its sites off.
+  const byGroup = new Map<string, Bookmaker[]>();
+  for (const b of available) {
+    if (!b.group) continue;
+    for (const r of b.regions.filter((x) => regions.includes(x))) {
+      const key = `${b.group}:${r}`;
+      byGroup.set(key, [...(byGroup.get(key) ?? []).filter((m) => m.name !== b.name), b]);
+    }
+  }
+  const saved: Record<string, string> = settings?.alternatives && typeof settings.alternatives === 'object' ? settings.alternatives : {};
+  const groups: Alternative[] = [];
+  const aliases: Record<string, string> = {};
+  for (const [key, members] of byGroup) {
+    if (members.length < 2) continue;
+    const group = key.split(':')[0];
+    const on = members.filter((m) => !disabled.includes(m.name));
+    const chosen =
+      members.find((m) => m.name === saved[key])?.name ??
+      (on.length === 1 ? on[0].name : (members.find((m) => m.key === group) ?? members[0]).name);
+    groups.push({ key, group, region: key.split(':')[1], members: members.map((m) => m.name), chosen, on: on.length > 0 });
+    if (on.length > 0) for (const m of members) aliases[m.name] = chosen;
+  }
+  const grouped = new Set(groups.flatMap((g) => g.members));
+
   const allowed = Array.from(new Set([
-    ...available.filter((b) => !disabled.includes(b.name)).map((b) => b.name),
+    ...available.filter((b) => !grouped.has(b.name) && !disabled.includes(b.name)).map((b) => b.name),
+    // every site of a group that is on: an arbitrage scanned at either one is shown under the site they use
+    ...groups.filter((g) => g.on).flatMap((g) => g.members),
     ...borrowed.map((b) => b.name),
   ]));
   return {
@@ -86,7 +119,50 @@ export async function accessFor(settings: any, plans: ActivePlans): Promise<Acce
     freeBorrowSlots: Math.max(0, MAX_BORROWED - borrowedAll.length - locks.length),
     locks,
     allowed,
+    groups,
+    aliases,
   };
+}
+
+/** A match link of one site of a group, turned into the same match at another site of the group. */
+export function rewriteLink(link: unknown, target?: Bookmaker) {
+  if (!target) return link;
+  if (target.linkFind && typeof link === 'string' && link.includes(target.linkFind)) return link.split(target.linkFind).join(target.linkReplace ?? '');
+  return target.link || link;
+}
+
+/**
+ * Arbitrages as this user sees them: a site of a group is shown as the site of that group they use (its name,
+ * logo and link), with a note that the odds were read at the other site and without the other site's booking
+ * codes. An arbitrage whose two sides end up at the same site is dropped, and when the same opportunity was
+ * scanned at both sites only one is kept (the one read at the site they use).
+ */
+export function applyAlternatives(arbs: any[], aliases: Record<string, string>) {
+  if (!aliases || Object.keys(aliases).length === 0) return arbs;
+  const out: any[] = [];
+  const index = new Map<string, number>();
+  for (const arb of arbs) {
+    let swapped = 0;
+    const books = (arb.bookmakers ?? []).map((b: any) => {
+      const to = aliases[b.bookmaker];
+      if (!to || to === b.bookmaker) return b;
+      swapped++;
+      const target = findBookmaker(to);
+      return { ...b, bookmaker: to, icon: target?.icon || b.icon, link: rewriteLink(b.link, target), alternativeOf: b.bookmaker };
+    });
+    if (new Set(books.map((b: any) => b.bookmaker)).size < books.length) continue; // both sides at the same site
+    let bookingCodes = arb.bookingCodes;
+    if (swapped && bookingCodes && typeof bookingCodes === 'object') {
+      bookingCodes = { ...bookingCodes };
+      for (const b of books) if (b.alternativeOf) delete bookingCodes[b.market]; // that site's code does not work here
+    }
+    const next = { ...arb, bookmakers: books, bookingCodes };
+    const key = `${arb.matchId}|${arb.marketCode}|${books.map((b: any) => `${b.bookmaker}:${b.market}`).sort().join(',')}`;
+    const at = index.get(key);
+    if (at === undefined) { index.set(key, out.length); out.push({ arb: next, swapped }); }
+    else if (swapped < out[at].swapped) out[at] = { arb: next, swapped };
+  }
+  return out.map((x) => x.arb);
 }
 
 /** True when every bookmaker of the arbitrage is one this user sees. */

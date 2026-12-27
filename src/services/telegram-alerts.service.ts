@@ -3,10 +3,11 @@ import AuthenticationModel from '../infrastructure/mongodb/models/authentication
 import config from '../utils/config';
 import logger from '../utils/logger';
 import { sportsIcons } from '../utils/helpers';
-import { accessFor, arbitrageAllowed, fromPlanRows } from './access.service';
+import { accessFor, arbitrageAllowed, applyAlternatives, fromPlanRows } from './access.service';
 import { findBookmaker } from './catalog.service';
 import { AlertRule, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
 import { DEFAULT_REGION } from './catalog.service';
+import { turnedOffSports } from './sport.service';
 
 const DEFAULT_LEVEL = 2.0; // a connected user who never set an alert level gets what the group got: 2% and up
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -55,7 +56,7 @@ function richMessage(arb: any, emitStatus: string) {
   const head = emitStatus === 'new' ? '🆕 New arbitrage' : '♻️ Arbitrage is back';
   const lines = arb.bookmakers.map((b: any) => {
     const odds = Object.entries(b.odds ?? {}).map(([k, v]) => `${escape(k)} ${v}`).join(' · ');
-    return `• *${escape(b.bookmaker)}*: ${escape(b.market)} @ *${b.odd}*${odds ? ` (${odds})` : ''}`;
+    return `• *${escape(b.bookmaker)}*: ${escape(b.market)} @ *${b.odd}*${odds ? ` (${odds})` : ''}${b.alternativeOf ? ` _(odds read at ${escape(b.alternativeOf)}, check before you bet)_` : ''}`;
   });
   const text = `*${head}: ${arb.arbPercentage}%*\n${sportsIcons[arb.sport] ?? ''} ${escape(arb.sport)} · ${escape(arb.tournament ?? '')}\n*${escape(arb.bookmakers[0]?.teams ?? '')}*\n*Market*: ${escape(arb?.market?.name ?? arb.marketCode)}\n*Starts*: ${escape(arb.startAt)}\n\n${lines.join('\n')}`;
   const buttons = arb.bookmakers.map((b: any) => {
@@ -90,15 +91,16 @@ export async function sendPersonalTelegramAlerts(arb: any, emitStatus: string) {
     const bot = new TelegramBot(config.telegramBotToken);
     for (const u of users) {
       try {
+        if (turnedOffSports(u.settings).includes(arb.sport)) { skipped++; continue; } // a sport they turned off
         const plans = fromPlanRows(u.plans ?? []);
         const access = await accessFor(u.settings, plans);
-        if (!arbitrageAllowed(arb.bookmakers, access.allowed) || !wants(u.settings, String(u._id), arb)) { skipped++; continue; }
+        // the arbitrage as they see it: SportyBet shown as Football.com if that is the site they use
+        const mine = applyAlternatives([arb], access.aliases)[0];
+        if (!mine || !arbitrageAllowed(arb.bookmakers, access.allowed) || !wants(u.settings, String(u._id), arb)) { skipped++; continue; }
         // the full alert when the arbitrage is covered by a plan they pay for (or a borrowed bookmaker)
-        const paid = [
-          ...access.available.filter((b) => b.regions.some((r) => plans.regions.includes(r)) && !access.disabled.includes(b.name)).map((b) => b.name),
-          ...access.borrowed.map((b) => b.name),
-        ];
-        const message = plans.regions.length && arbitrageAllowed(arb.bookmakers, paid) ? richMessage(arb, emitStatus) : basicMessage(arb, emitStatus);
+        const borrowedNames = access.borrowed.map((b) => b.name);
+        const paid = access.allowed.filter((n) => borrowedNames.includes(n) || (findBookmaker(n)?.regions ?? []).some((r) => plans.regions.includes(r)));
+        const message = plans.regions.length && arbitrageAllowed(arb.bookmakers, paid) ? richMessage(mine, emitStatus) : basicMessage(mine, emitStatus);
         await bot.sendMessage(u.telegramChatId, message.text, { parse_mode: 'Markdown', disable_web_page_preview: true, reply_markup: { inline_keyboard: message.buttons } } as any);
         sent++;
         await pause(40);

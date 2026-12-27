@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { adminDashboard, maskUser, userOverview } from '../services/admin-dashboard.service';
 import mongoose from 'mongoose';
 import MatchedMarketService from '../services/matched-market.service';
 import ArbitrageService from '../services/arbitrage.service';
@@ -11,7 +12,7 @@ import AdministratorActivity from '../infrastructure/mongodb/models/administrato
 import ActivityService from '../services/activity.service';
 import SupportService from '../services/support.service';
 import SubscriptionService from '../services/subscription.service';
-import { getSocketIO } from '../utils/socket';
+import { ADMIN_ROOM, getSocketIO } from '../utils/socket';
 import { publishToQueue } from '../consumers/progress.consumer';
 import BroadcastService from '../services/broadcast.service';
 import BroadcastRecipientService from '../services/broadcast-recipient.service';
@@ -778,7 +779,8 @@ export async function handleEmailProgressMessage(msg: any) {
   await broadcastRecipientService.createBroadcastRecipient(createValues)
 
   // console.log("Dispatching this to web: ",msg)
-  io.emit("email_update", {
+  // Only to signed-in admins: this holds the recipient's email and name
+  io.to(ADMIN_ROOM).emit("email_update", {
     batchId, 
     email,
     name,
@@ -943,6 +945,18 @@ export const UsersSources = async(req: Request, res: Response)=>{
   catch(err){
     logger.error(`Error in fetching users by source: ${err}`)
     res.status(500).send({status:false,message:`Error in fetching users by source: ${err}`})
+  }
+}
+
+export const AdminDashboard = async(req: Request, res: Response)=>{
+  // super admins and root only (the admin role has no dashboard)
+  if(!['super_admin','root'].includes((req as any).auth?.role)) return res.status(403).json({status:false, message:'The dashboard is for super admins and root'})
+  try{
+    res.json({status:true, data: await adminDashboard()})
+  }
+  catch(err){
+    logger.error(`Error in the admin dashboard: ${err}`)
+    res.status(500).send({status:false,message:`Error in the admin dashboard: ${err}`})
   }
 }
 
@@ -1120,7 +1134,9 @@ export const UserPageInfo = async(req: Request, res: Response)=>{
       return true
     }
     const auth: any = getAuthentications[0];
-    res.json({status:true, data:{...auth, stats: userStats(auth)}})
+    // the summary is worked out from the full record; what is sent is masked (no push keys, codes, tokens, chat ids)
+    const overview = await userOverview(auth).catch((e: any) => { logger.error(`User overview of ${username}: ${e?.message ?? e}`); return null })
+    res.json({status:true, data:{...maskUser(auth), stats: userStats(auth), overview}})
   }
   catch(err){
     logger.error(`Error in fetching user page info: ${err}`)

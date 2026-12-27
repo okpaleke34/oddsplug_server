@@ -1,31 +1,45 @@
 import { Request, Response } from 'express';
 import logger from '../utils/logger';
 import webpush from "web-push";
-import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, getIdNameBySportName, sportsIcons } from "../utils/helpers";
+import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, sportsIcons } from "../utils/helpers";
+import { isSportOn, marketDefinitionsFor, turnedOffSports } from '../services/sport.service';
 import ArbitrageService from '../services/arbitrage.service';
-import UtilityService from '../services/utility.service';
 import { IArbitrage } from '../infrastructure/mongodb/models/arbitrage.model';
 import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
 import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
 import { sendPersonalTelegramAlerts } from '../services/telegram-alerts.service';
-import { accessFor, arbitrageAllowed } from '../services/access.service';
+import { accessFor, arbitrageAllowed, applyAlternatives } from '../services/access.service';
 import { expireAndAnnounce, noteMissingComparedBookmakers } from '../services/arbitrage-expiry.service';
 import ExclusionRuleService from '../services/exclusion-rule.service';
 
 
+// The live socket has no login: every connected page (visitors too) gets each message. So it carries only what
+// the page needs to ask for the arbitrage through the API (which applies the viewer's access): id, sport, game type.
+const liveRef = (arb: any) => ({ arbId: arb.arbId, sport: arb.sport, gameType: arb.gameType })
+// Live updates go out under "live:<room>" (such as "live:football-prematch"). Pages from before this change
+// listen to "<room>" and add msg.data to their list as a whole arbitrage, so the short "new" and "update"
+// messages are sent only under the new name. "remove" (a list of ids, as before) still goes under both.
+const LIVE = (room: string) => `live:${room}`
+
 // Tell the users whose alert rules (or, with no rules, their "alert at %" level) match this arbitrage.
 // Returns counts so the caller can log them.
-export const sendNotificationService = async (title: string, body: string, arb: AlertArbitrage, url = "https://oddsplug.com")=>{
+// `textFor` (optional) writes the title and body for the arbitrage as one user sees it (their site of a group)
+export const sendNotificationService = async (title: string, body: string, arb: AlertArbitrage, url = "https://oddsplug.com", textFor?: (arb: any) => { title: string; body: string })=>{
     try{
       const authService = new AuthService();
       const devices = await authService.getAlertDevices();
       const nowMs = Date.now()
       // only users who see every bookmaker of the arbitrage (their regions, turned-off list, borrowed)
-      const seen = await Promise.all(devices.map(async (d) => arb.bookmakers.length === 0 || arbitrageAllowed(arb.bookmakers, (await accessFor(d.settings, d.plans)).allowed)))
+      const accesses = await Promise.all(devices.map((d) => accessFor(d.settings, d.plans)))
+      // the arbitrage as each user sees it (SportyBet shown as Football.com for those who use it); none = not for them
+      const mine = devices.map((_d, i) => arb.bookmakers.length === 0 ? arb : applyAlternatives([arb], accesses[i].aliases)[0])
+      const seen = devices.map((_d, i) => arb.bookmakers.length === 0 || (!!mine[i] && arbitrageAllowed(arb.bookmakers, accesses[i].allowed)))
       const targets = devices.filter((d, i) => {
         if (!seen[i]) return false
+        // not a sport they turned off (a test notification has no bookmakers and goes to everyone)
+        if (arb.bookmakers.length > 0 && turnedOffSports(d.settings).includes(arb.sport)) return false
         if(d.alertRules.length > 0){
           const matched = d.alertRules.find((rule: AlertRule) => ruleMatches(rule, arb, d.timezone, nowMs))
           // the hourly limit is only counted for a rule that matched
@@ -37,7 +51,22 @@ export const sendNotificationService = async (title: string, body: string, arb: 
       if(targets.length == 0){
         return {status:true, message: "No user found to send the notification", sent:0, failed:0, removed:0}
       }
-      return await deliverPush(targets, title, body, url)
+      if (!textFor) return await deliverPush(targets, title, body, url)
+      // one message per wording (most users share one)
+      const byText = new Map<string, { title: string; body: string; targets: typeof targets }>()
+      targets.forEach((t) => {
+        const text = textFor(mine[devices.indexOf(t)] ?? arb)
+        const key = `${text.title}|${text.body}`
+        const entry = byText.get(key) ?? { ...text, targets: [] as typeof targets }
+        entry.targets.push(t)
+        byText.set(key, entry)
+      })
+      const totals = { status: true, message: "Notification sent.", sent: 0, failed: 0, removed: 0 }
+      for (const entry of byText.values()) {
+        const r: any = await deliverPush(entry.targets, entry.title, entry.body, url)
+        totals.sent += r.sent ?? 0; totals.failed += r.failed ?? 0; totals.removed += r.removed ?? 0
+      }
+      return totals
     }
     catch(error){
       logger.error(`Error sending notification : ${error}`)
@@ -106,16 +135,18 @@ export const arbitrageLink = (arb: any) => {
 const pushArbitrage = async (arb: any, emitStatus = 'new') => {
     // each connected user's own Telegram alert (their regions, rules and plan); not awaited, never throws
     sendPersonalTelegramAlerts(arb, emitStatus)
-    const title = `${arb.arbPercentage}% ${arb.sport} arbitrage`
-    const names = arb.bookmakers.map((b: any) => b.bookmaker).join(" + ")
-    const body = `${arb.bookmakers[0]?.teams ?? ""} · ${arb?.market?.name ?? arb.marketCode} · ${names}`
+    const textFor = (a: any) => ({
+        title: `${a.arbPercentage}% ${a.sport} arbitrage`,
+        body: `${a.bookmakers[0]?.teams ?? ""} · ${a?.market?.name ?? a.marketCode} · ${a.bookmakers.map((b: any) => b.bookmaker).join(" + ")}`,
+    })
+    const { title, body } = textFor(arb)
     return await sendNotificationService(title, body, {
         arbPercentage: Number(arb.arbPercentage),
         sport: arb.sport,
         gameType: arb.gameType,
         startAt: arb.startAtTimestamp ?? arb.startAt,
         bookmakers: arb.bookmakers,
-    }, arbitrageLink(arb))
+    }, arbitrageLink(arb), (a) => textFor({ ...arb, bookmakers: a.bookmakers }))
 }
 
 export const sendNotification = async (req: Request, res: Response)=>{
@@ -235,43 +266,44 @@ export const postArbitrage = async (req: Request, res: Response)=>{
             emitStatus = "new"
         }
         // Fetch the market definitions
-        const utilityService = new UtilityService();
-        const marketDefinitions = await utilityService.getUtilityByName(`market_definition_${getIdNameBySportName(data.sport)}`.toLowerCase());
+        const marketDefinitions = await marketDefinitionsFor(data.sport);
         if (marketDefinitions) {
             // Format the arbitrage for the web view and send it to the client
-            const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage],marketDefinitions.data)[0]
+            const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage],marketDefinitions)[0]
+            // a sport that is off for everyone: saved, but no live update and no alerts
+            if (await isSportOn(postReadyArbitrage.sport)) {
+                const io = res.locals.socket_io
+                const emitTo = `${postReadyArbitrage.sport}-${postReadyArbitrage.gameType}`.toLowerCase()
             
-            const io = res.locals.socket_io
-            const emitTo = `${postReadyArbitrage.sport}-${postReadyArbitrage.gameType}`.toLowerCase()
-            
-            const emitAll = `All-${postReadyArbitrage.gameType}`.toLowerCase()
-            // console.log({emitTo})
-            io.emit(emitTo, {status:emitStatus,data:postReadyArbitrage});
-            io.emit(emitAll, {status:emitStatus,data:postReadyArbitrage}); // Emit to all sports
+                const emitAll = `All-${postReadyArbitrage.gameType}`.toLowerCase()
+                // console.log({emitTo})
+                io.emit(LIVE(emitTo), {status:emitStatus,data:liveRef(postReadyArbitrage)});
+                io.emit(LIVE(emitAll), {status:emitStatus,data:liveRef(postReadyArbitrage)}); // Emit to all sports
 
-const bookmakersListLowercase = postReadyArbitrage.bookmakers.map(bookmaker => 
-    bookmaker.bookmaker.toLowerCase()
-);
+    const bookmakersListLowercase = postReadyArbitrage.bookmakers.map(bookmaker => 
+        bookmaker.bookmaker.toLowerCase()
+    );
 
-const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
+    const is1xBetPresent = bookmakersListLowercase.includes('1xbet');
 	
 
-            if((emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
-                await pushArbitrage(postReadyArbitrage, emitStatus)
-            }
-            // Telegram: the arbitrage is > 2.0% and it is new or an expired arbitrage being updated and 1xbet is not one of the bookmakers
-            if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
+                if((emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
+                    await pushArbitrage(postReadyArbitrage, emitStatus)
+                }
+                // Telegram: the arbitrage is > 2.0% and it is new or an expired arbitrage being updated and 1xbet is not one of the bookmakers
+                if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
 
-                const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
-                const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
-                    // Convert bookmaker.odds object to "key value | key value" format
-                    const oddsString = Object.entries(bookmaker.odds)
-                    .map(([key, value]) => `*${key}* (${value})`).join(' | ');
-                    return `• *${bookmaker.bookmaker}*: ${oddsString}`;
-                }).join('\n')}`;
-                // \n[View at Oddsplug Website](https://oddsplug.com)
+                    const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
+                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
+                        // Convert bookmaker.odds object to "key value | key value" format
+                        const oddsString = Object.entries(bookmaker.odds)
+                        .map(([key, value]) => `*${key}* (${value})`).join(' | ');
+                        return `• *${bookmaker.bookmaker}*: ${oddsString}`;
+                    }).join('\n')}`;
+                    // \n[View at Oddsplug Website](https://oddsplug.com)
 
-                sendTelegramArbMessage(-1001901311412, telegramMessage);
+                    sendTelegramArbMessage(-1001901311412, telegramMessage);
+                }
             }
 
             //Return 
@@ -352,13 +384,12 @@ export const postArbitrages = async (req: Request, res: Response) => {
         const { validArbitrages } = filterArbList(arbitrages, rules)
 
         // 2. Market definitions: once per batch
-        const utilityService = new UtilityService()
-        const marketDefinitions = await utilityService.getUtilityByName(
-            `market_definition_${getIdNameBySportName(sport)}`.toLowerCase()
-        )
+        const marketDefinitions = await marketDefinitionsFor(sport)
         if (!marketDefinitions) {
             logger.error(`postArbitrages: market definitions not found for ${sport}`)
         }
+        // a sport that is off for everyone: its arbs are saved, but no live updates and no alerts
+        const sportOn = await isSportOn(sport)
 
         // 3. Existing arbs for this batch: one query
         // getDetailedArbitrages, because getActiveArbitrages leaves out the history
@@ -421,10 +452,10 @@ export const postArbitrages = async (req: Request, res: Response) => {
                     counts.created++
                 }
 
-                if (!marketDefinitions || !postedArbitrage) continue
-                const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage], marketDefinitions.data)[0]
-                io.emit(emitTo, { status: emitStatus, data: postReadyArbitrage })
-                io.emit(emitAll, { status: emitStatus, data: postReadyArbitrage })
+                if (!marketDefinitions || !postedArbitrage || !sportOn) continue
+                const postReadyArbitrage = formatArbitragesForWebView([postedArbitrage], marketDefinitions)[0]
+                io.emit(LIVE(emitTo), { status: emitStatus, data: liveRef(postReadyArbitrage) })
+                io.emit(LIVE(emitAll), { status: emitStatus, data: liveRef(postReadyArbitrage) })
 
                 // Telegram / push: unchanged rules (every new or expired-and-back arb >= 2.0%, no 1xBet)
                 const is1xBetPresent = postReadyArbitrage.bookmakers
@@ -436,7 +467,7 @@ export const postArbitrages = async (req: Request, res: Response) => {
                 if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
 
                     const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️"
-                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport]} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {
+                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {
                         const oddsString = Object.entries(bookmaker.odds)
                             .map(([key, value]) => `*${key}* (${value})`).join(" | ")
                         return `• *${bookmaker.bookmaker}*: ${oddsString}`
@@ -542,12 +573,14 @@ export const removeArbitrage = async (req: Request, res: Response)=>{
                 }
 
                 const emitTo = key.toLowerCase();
-                io.emit(emitTo, { status: "remove", data: value });
+                io.emit(emitTo, { status: "remove", data: value }); // old pages
+                io.emit(LIVE(emitTo), { status: "remove", data: value });
                 // Emit to all sports
                 const keySplitArr = key.split("-")
                 const gameType = keySplitArr[keySplitArr.length - 1]
                 const emitAll = `All-${gameType}`.toLowerCase()
-                io.emit(emitAll, {status:"remove",data:value}); // Emit to all sports
+                io.emit(emitAll, {status:"remove",data:value}); // Emit to all sports (old pages)
+                io.emit(LIVE(emitAll), {status:"remove",data:value});
             } catch (err) {
                 errors.push(err);
                 // Continue to the next iteration

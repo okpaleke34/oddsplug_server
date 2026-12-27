@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { listServers, saveServer, serverOptions, ServerInputError } from '../services/system-server.service';
 import MatchedMarketService from '../services/matched-market.service';
 import { translateBookmakerMarket } from '../utils/helpers';
 import logger from '../utils/logger';
@@ -139,10 +140,7 @@ export const systemRevalidateHistory = async (req: Request, res: Response) => {
 
 export const systemServers = async (req: Request, res: Response)=>{
   try{
-    const {connection, genericModel:Server } = await connectToDB("server", "system");
-    const records = await Server.find().exec();
-    res.json({ status: true, data: records });
-    await connection.close();
+    res.json({ status: true, data: await listServers() });
   }
   catch(err){
     logger.error(`Error in systemServers: ${err}`)
@@ -326,5 +324,29 @@ export const connectTeamsLinkNames = async (req: Request, res: Response) => {
     res.json({ status: true, message: `Linked ${data.modified} events to "${data.name}"`, data });
   } catch (err) {
     sendTeamConnectError(res, 'connectTeamsLinkNames', err);
+  }
+};
+
+
+// ---- Add and change scanner servers (super admin and root). They are switched off, never deleted, from here.
+const canChangeServers = (req: Request) => ['super_admin', 'root'].includes((req as any).auth?.role);
+
+export const systemServerOptions = async (_req: Request, res: Response) => {
+  try { res.json({ status: true, data: await serverOptions() }); }
+  catch (err: any) {
+    logger.error(`Error in systemServerOptions: ${err}`);
+    res.status(500).send({ status: false, message: `Error reading server options: ${err?.message ?? err}` });
+  }
+};
+
+export const saveSystemServer = async (req: Request, res: Response) => {
+  if (!canChangeServers(req)) return res.status(403).json({ status: false, message: 'Only super admins and root can add or change servers' });
+  try {
+    const { server, warnings } = await saveServer({ ...req.body, _id: req.params.id ?? req.body?._id });
+    res.json({ status: true, message: req.params.id ? 'Server saved' : 'Server added', data: server, warnings });
+  } catch (err: any) {
+    if (err instanceof ServerInputError) return res.status(400).json({ status: false, message: err.message });
+    logger.error(`Error in saveSystemServer: ${err}`);
+    res.status(500).send({ status: false, message: `Error saving the server: ${err?.message ?? err}` });
   }
 };

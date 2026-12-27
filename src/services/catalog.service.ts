@@ -4,7 +4,7 @@ import PlanModel from '../infrastructure/mongodb/models/plan.model';
 import { ourBookmakers } from '../utils/helpers';
 import logger from '../utils/logger';
 
-export type Bookmaker = { _id?: string; name: string; key: string; folder: string; icon: string; link: string; regions: string[]; status: number };
+export type Bookmaker = { _id?: string; name: string; key: string; folder: string; icon: string; link: string; regions: string[]; status: number; group?: string; linkFind?: string; linkReplace?: string };
 export type Region = { _id?: string; code: string; name: string; currency: string; status: number };
 
 export const DEFAULT_REGION = 'NG';
@@ -18,6 +18,14 @@ export const DEFAULT_REGIONS: Region[] = [
   { code: 'TZ', name: 'Tanzania', currency: 'TZS', status: 1 },
   { code: 'ZA', name: 'South Africa', currency: 'ZAR', status: 1 },
 ];
+// SportyBet and Football.com show the same odds (same matches and ids): users pick one of them
+const DEFAULT_GROUPS: Record<string, string> = { Sportybet: 'sportybet', 'Football.com': 'sportybet' };
+// Match links between them (Nigeria; the rule sits on the site the link is turned into). Checked by the engine on
+// 1,389 matches: 1,369 exact, the rest differ only in a league/team name with the same match id.
+const DEFAULT_LINK_RULES: Record<string, { linkFind: string; linkReplace: string }> = {
+  'Football.com': { linkFind: 'sportybet.com/ng/sport/', linkReplace: 'football.com/ng/m/sport/' },
+  Sportybet: { linkFind: 'football.com/ng/m/sport/', linkReplace: 'sportybet.com/ng/sport/' },
+};
 // Every bookmaker in the code today is a Nigerian site
 export const DEFAULT_BOOKMAKERS: Bookmaker[] = ourBookmakers.map((b: any) => ({
   name: b.name,
@@ -27,6 +35,9 @@ export const DEFAULT_BOOKMAKERS: Bookmaker[] = ourBookmakers.map((b: any) => ({
   link: b.link,
   regions: [DEFAULT_REGION],
   status: b.status ?? 1,
+  group: DEFAULT_GROUPS[b.name] ?? '',
+  linkFind: DEFAULT_LINK_RULES[b.name]?.linkFind ?? '',
+  linkReplace: DEFAULT_LINK_RULES[b.name]?.linkReplace ?? '',
 }));
 // Names users could choose before regions existed: their old "on" list is read against these only, so a
 // bookmaker added later is never mistaken for one they turned off
@@ -95,12 +106,15 @@ export async function isOpenRegion(code: unknown) {
 
 // ---- Admin changes. The first change writes the defaults to the database, so nothing is lost.
 async function seedIfEmpty() {
+  let seeded = false;
   if ((await BookmakerModel.estimatedDocumentCount()) === 0) {
     await BookmakerModel.insertMany(DEFAULT_BOOKMAKERS.map(({ _id, ...b }) => b), { ordered: false }).catch(() => undefined);
+    seeded = true;
   }
   if ((await RegionModel.estimatedDocumentCount()) === 0) {
     await RegionModel.insertMany(DEFAULT_REGIONS.map(({ _id, ...r }) => r), { ordered: false }).catch(() => undefined);
   }
+  return seeded;
 }
 
 export class CatalogError extends Error {}
@@ -109,7 +123,8 @@ const cleanCodes = (codes: unknown) =>
   Array.from(new Set((Array.isArray(codes) ? codes : []).filter((c) => typeof c === 'string' && /^[A-Za-z]{2}$/.test(c)).map((c) => c.toUpperCase())));
 
 export async function saveBookmaker(input: any) {
-  await seedIfEmpty();
+  // the first change saves the defaults; if it was an edit of one of them (it has no id yet), edit that one
+  const seeded = await seedIfEmpty();
   const name = typeof input?.name === 'string' ? input.name.trim().slice(0, 60) : '';
   if (!name) throw new CatalogError('The bookmaker needs a name (exactly as the scanner writes it)');
   const key = (typeof input?.key === 'string' && input.key.trim() ? input.key.trim() : name).toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 40);
@@ -126,9 +141,13 @@ export async function saveBookmaker(input: any) {
     link: typeof input?.link === 'string' ? input.link.trim().slice(0, 300) : '',
     regions,
     status: input?.status === 0 ? 0 : 1,
+    group: typeof input?.group === 'string' ? input.group.trim().toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 40) : '',
+    linkFind: typeof input?.linkFind === 'string' ? input.linkFind.trim().slice(0, 200) : '',
+    linkReplace: typeof input?.linkReplace === 'string' ? input.linkReplace.trim().slice(0, 200) : '',
   };
-  const sameName = await BookmakerModel.findOne({ name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }).lean();
-  if (sameName && String((sameName as any)._id) !== String(input?._id ?? '')) throw new CatalogError(`A bookmaker called ${name} already exists`);
+  const sameName: any = await BookmakerModel.findOne({ name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }).lean();
+  if (seeded && !input?._id && sameName) input = { ...input, _id: String(sameName._id) };
+  if (sameName && String(sameName._id) !== String(input?._id ?? '')) throw new CatalogError(`A bookmaker called ${name} already exists`);
   const saved = input?._id
     ? await BookmakerModel.findByIdAndUpdate(input._id, data, { new: true }).lean()
     : await BookmakerModel.create(data);

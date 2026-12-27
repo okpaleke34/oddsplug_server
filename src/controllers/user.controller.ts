@@ -1,8 +1,9 @@
 import { Request, Response } from 'express';
+import { activeSports, cleanDisabledSports, marketNameFor, sportsShownTo, turnedOffSports } from '../services/sport.service';
 import SupportService from '../services/support.service';
 import { validTimezone } from '../utils/helpers';
 import { currencyOfSettings, validCurrency, DEFAULT_CURRENCY } from '../utils/currency';
-import { cloneBookmakers, createUserAgent, generateAccessToken, generateRefreshToken, ourBookmakers, ourSports, sendTelegramAlert } from '../utils/helpers';
+import { cloneBookmakers, createUserAgent, generateAccessToken, generateRefreshToken, ourBookmakers, sendTelegramAlert } from '../utils/helpers';
 import logger from '../utils/logger';
 import RecommendationService from '../services/recommendation.service';
 import { AuthRequest } from '../types/express';
@@ -302,10 +303,9 @@ export const getBetHistory = async (req: AuthRequest, res: Response) => {
       let userBet = userBets[0]
       userBet = {...userBet,matchInfo:{...userBet.matchInfo,...userBet.matchInfo.history}}
       delete userBet.matchInfo.history
-      const utilityService = new UtilityService();
-      let marketDefinitions: any = await utilityService.getUtilityByName(`market_definition_${userBet.matchInfo.sport.toLowerCase()}`.toLowerCase());
-      marketDefinitions = marketDefinitions?marketDefinitions.data:null
-      res.status(200).json({"status":true,data:userBet, marketDefinitions});
+      // Only the name of this bet's market (the whole list of names is large). Works for a sport that is off too.
+      const marketName = await marketNameFor(userBet.matchInfo.sport, userBet.matchInfo.marketCode)
+      res.status(200).json({"status":true,data:userBet, marketName});
     }
     else{
       res.status(404).json({"status":false, message: "Bet history not found"});
@@ -376,7 +376,8 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
 
       const access = await accessFor(userSettings, await activePlansOf(authId))
       const myBookmakers: string[] = access.allowed
-      const mySports: string[] = Array.isArray(userSettings?.sports) ? userSettings.sports : []
+      const mySports: string[] = await sportsShownTo(userSettings) // on for everyone, not turned off by them
+      const onSports = (await activeSports()).map(x => x.name)
       const live = await new ArbitrageService().getLiveSummary(mySports, scannerSpellings(myBookmakers)) // stored arbitrages may use the scanner's spelling
 
       const email = (auth?.verifications ?? []).find((v: any) => v.type === 'email')
@@ -399,7 +400,7 @@ export const dashboardInit = async (req: AuthRequest, res: Response) => {
           bookmakers: { selected: access.available.filter((b) => !access.disabled.includes(b.name)).length, total: access.available.length, off: access.available.map((b) => b.name).filter((n) => access.disabled.includes(n)), borrowed: access.borrowed.map((b) => b.name) },
           regions: access.regions,
           homeRegion: access.homeRegion,
-          sports: { selected: mySports.length, total: ourSports.length, off: ourSports.map(x => x.name).filter(n => !mySports.includes(n)) },
+          sports: { selected: mySports.length, total: onSports.length, off: onSports.filter(n => !mySports.includes(n)) },
         },
         setup: {
           emailVerified: email?.verifiedOn instanceof Date,
@@ -439,7 +440,7 @@ export const betSettingsInit = async (req: AuthRequest, res: Response) => {
       settings = userSettings[0]
     }
     const access = await myAccess(authId, settings)
-    res.status(200).json({"status":true,data:{settings, bookmakers:ourBookmakers, sports:ourSports, defClonedBookmakers: cloneBookmakers, access }});
+    res.status(200).json({"status":true,data:{settings, bookmakers:ourBookmakers, sports: await activeSports(), disabledSports: turnedOffSports(settings), defClonedBookmakers: cloneBookmakers, access }});
 
   }
   catch (error: any) {
@@ -611,6 +612,22 @@ export const updateBetSettings = async (req: AuthRequest, res: Response) => {
       settings.disabledBookmakers = Array.isArray(settings.disabledBookmakers)
         ? Array.from(new Set(settings.disabledBookmakers.filter((n: unknown) => typeof n === 'string' && known.includes(n as string))))
         : []
+    }
+    if ('disabledSports' in settings || 'sports' in settings) {
+      // the sports they turned off (an older page sends the ones on instead); only sports from the list,
+      // and the old "on" list kept in step (the production server still reads it)
+      const off = 'disabledSports' in settings ? settings.disabledSports : turnedOffSports({ sports: Array.isArray(settings.sports) ? settings.sports : [] })
+      Object.assign(settings, await cleanDisabledSports(off))
+    }
+    if ('alternatives' in settings) {
+      // "group:REGION" -> a site of that group in that region
+      const books = (await getCatalog()).bookmakers
+      const clean: Record<string, string> = {}
+      for (const [key, name] of Object.entries(settings.alternatives && typeof settings.alternatives === 'object' ? settings.alternatives : {})) {
+        const [group, region] = String(key).split(':')
+        if (books.some((b) => b.name === name && b.group === group && b.regions.includes(region))) clean[`${group}:${region}`] = String(name)
+      }
+      settings.alternatives = clean
     }
     if ('region' in settings || 'disabledBookmakers' in settings) {
       // keep the old "on" list in step too (older code and the production server still read it)

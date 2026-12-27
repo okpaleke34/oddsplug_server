@@ -111,6 +111,9 @@ export default class AuthService {
           'userSettings.bookmakers': 1,
           'userSettings.disabledBookmakers': 1,
           'userSettings.borrowedBookmakers': 1,
+          'userSettings.alternatives': 1, // the site they use of a group (SportyBet / Football.com)
+          'userSettings.sports': 1, // sports they turned off (old list of those on, or disabledSports)
+          'userSettings.disabledSports': 1,
           activePlan: 1,
         }
       }

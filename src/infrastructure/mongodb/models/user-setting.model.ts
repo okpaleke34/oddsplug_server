@@ -20,11 +20,13 @@ export interface IUserSetting extends Document {
     sortBy?: string; // the home page sort they chose (see SORT_OPTIONS in bet.controller)
     currency?: string; // the currency they bet in (utils/currency.ts); saved on each bet
     region?: string; // home region (country code); missing = NG
+    disabledSports?: string[]; // sports they turned off; every other sport that is on is shown
     disabledBookmakers?: string[]; // bookmakers they turned off; every other bookmaker of their regions is on
     borrowedBookmakers?: { name: string; since: Date }[]; // up to 3 from other regions, monthly plan only
     borrowLocks?: Date[]; // a borrowed bookmaker removed frees its slot only after this date (7 days)
     regionPrompt?: string; // 'chosen' at sign up, 'kept' or 'changed' after the region question; missing = not asked
     telegramLink?: { token: string; expiresAt: Date } | null; // one-time code to connect their Telegram
+    alternatives?: Record<string, string>; // "group:REGION" -> the site of the group they use, e.g. {"sportybet:NG": "Football.com"}
 }
 
 const userSettingSchema: Schema = new Schema({
@@ -41,11 +43,13 @@ const userSettingSchema: Schema = new Schema({
     sortBy: { type: String, required: false },
     currency: { type: String, required: false },
     region: { type: String, required: false },
+    disabledSports: { type: [String], required: false, default: undefined },
     disabledBookmakers: { type: [String], required: false, default: undefined },
     borrowedBookmakers: { type: Array, required: false, default: undefined },
     borrowLocks: { type: [Date], required: false, default: undefined },
     regionPrompt: { type: String, required: false },
-    telegramLink: { type: Object, required: false }
+    telegramLink: { type: Object, required: false },
+    alternatives: { type: Object, required: false }
 },
 { timestamps: true }
 );

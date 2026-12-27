@@ -871,105 +871,7 @@ export const cloneBookmakers = [
     ]
   }
 ]
-export const ourSports = [
-  {
-    idName:"american_football",
-    name:"American Football",
-    icon:"https://oddsplug.com/bucket/sports/american_football.png",
-    status:1
-  },
-  {
-    idName:"baseball",
-    name:"Baseball",
-    icon:"https://oddsplug.com/bucket/sports/baseball.png",
-    status:1
-  },
-  {
-    idName:"basketball",
-    name:"Basketball",
-    icon:"https://oddsplug.com/bucket/sports/basketball.png",
-    status:1
-  },
-  {
-    idName:"boxing",
-    name:"Boxing",
-    icon:"https://oddsplug.com/bucket/sports/boxing.png",
-    status:1
-  },
-  {
-    idName:"cricket",
-    name:"Cricket",
-    icon:"https://oddsplug.com/bucket/sports/cricket.png",
-    status:1
-  },
-  {
-    idName:"darts",
-    name:"Darts",
-    icon:"https://oddsplug.com/bucket/sports/darts.png",
-    status:1
-  },
-  {
-    idName:"esports",
-    name:"Esports",
-    icon:"https://oddsplug.com/bucket/sports/esports.png",
-    status:1
-  },
-  {
-    idName:"football",
-    name:"Football",
-    icon:"https://oddsplug.com/bucket/sports/football.png",
-    status:1
-  },
-  {
-    idName:"futsal",
-    name:"Futsal",
-    icon:"https://oddsplug.com/bucket/sports/futsal.png",
-    status:1
-  },
-  {
-    idName:"handball",
-    name:"Handball",
-    icon:"https://oddsplug.com/bucket/sports/handball.png",
-    status:1
-  },
-  {
-    idName:"ice_hockey",
-    name:"Ice Hockey",
-    icon:"https://oddsplug.com/bucket/sports/ice_hockey.png",
-    status:1
-  },
-  {
-    idName:"mma",
-    name:"MMA",
-    icon:"https://oddsplug.com/bucket/sports/mma.png",
-    status:1
-  },
-  {
-    idName:"rugby",
-    name:"Rugby",
-    icon:"https://oddsplug.com/bucket/sports/rugby.png",
-    status:1
-  },
-  {
-    idName:"table_tennis",
-    name:"Table Tennis",
-    icon:"https://oddsplug.com/bucket/sports/table_tennis.png",
-    status:1
-  },
-  {
-    idName:"tennis",
-    name:"Tennis",
-    icon:"https://oddsplug.com/bucket/sports/tennis.png",
-    status:1
-  },
-  {
-    idName:"volleyball",
-    name:"Volleyball",
-    icon:"https://oddsplug.com/bucket/sports/volleyball.png",
-    status:1
-  }
-]
-
+// The sports list is in the database now: see services/sport.service.ts
 export const sportsIcons = {
   "American Football": "🏈",
   "Baseball": "⚾",
@@ -986,13 +888,10 @@ export const sportsIcons = {
   "Rugby": "🏉",
   "Table Tennis": "🏓",
   "Tennis": "🎾",
-  "Volleyball": "🏐"
+  "Volleyball": "🏐",
+  "Floorball": "🏑"
 }
 
-export const getIdNameBySportName = (sportName:string) => {
-  const match = ourSports.find(sport => sport.name === sportName);
-  return match ? match.idName : null;
-};
 // export const marketKeys = marketKeys
 // export const scannedBookmakers = scannedBookmakers
 
@@ -1289,3 +1188,4 @@ export const upsertVerification = (
     updatedVerifications,
   };
 };
+

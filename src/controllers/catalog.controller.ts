@@ -55,7 +55,8 @@ export const postRegionPrices = async (req: Request, res: Response) => {
 // Telegram sends messages to the bot (for "Connect Telegram") to this server once the webhook is set
 const webhookURL = () => `${config.apiPublicURL}/v1/telegram/webhook/${telegramWebhookSecret()}`;
 
-export const getTelegramWebhook = async (_req: Request, res: Response) => {
+export const getTelegramWebhook = async (req: Request, res: Response) => {
+  if (!canChange(req)) return res.status(403).json({ status: false, message: 'Settings are for super admins and root' });
   try {
     const info: any = await new TelegramBot(config.telegramBotToken).getWebHookInfo();
     res.json({ status: true, data: { connected: info?.url === webhookURL(), url: info?.url ? info.url.replace(/[a-f0-9]{32}$/, '…') : '', expected: config.apiPublicURL, pending: info?.pending_update_count ?? 0, lastError: info?.last_error_message ?? null } });

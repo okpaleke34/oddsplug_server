@@ -13,6 +13,9 @@ export interface IBookmaker extends Document {
   link: string;
   regions: string[]; // country codes, e.g. ["NG"]
   status: number;    // 1 shown, 0 hidden
+  group?: string;    // sites with the same group in the same region show the same odds (e.g. "sportybet"): users pick one
+  linkFind?: string; // to turn a match link of another site of the group into this site's: replace this text...
+  linkReplace?: string; // ...with this text (empty find: this site's home page is used)
 }
 
 const bookmakerSchema: Schema = new Schema(
@@ -24,6 +27,9 @@ const bookmakerSchema: Schema = new Schema(
     link: { type: String, required: false, default: '' },
     regions: { type: [String], required: true, default: [] },
     status: { type: Number, required: true, default: 1 },
+    group: { type: String, required: false, default: '' },
+    linkFind: { type: String, required: false, default: '' },
+    linkReplace: { type: String, required: false, default: '' },
   },
   { timestamps: true }
 );

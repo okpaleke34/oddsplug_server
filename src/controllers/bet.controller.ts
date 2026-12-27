@@ -1,12 +1,12 @@
 import { Request, Response } from 'express';
 import ArbitrageService from '../services/arbitrage.service';
 import logger from '../utils/logger';
-import {formatArbitragesForWebView, groupBySport, filterArbitragesByUserSettings, anonymizeData, ourBookmakers, ourSports, validTimezone, DEFAULT_TIMEZONE } from "../utils/helpers";
-import UtilityService from '../services/utility.service';
+import {formatArbitragesForWebView, groupBySport, filterArbitragesByUserSettings, anonymizeData, ourBookmakers, validTimezone, DEFAULT_TIMEZONE } from "../utils/helpers";
+import { activeSports, marketDefinitionsFor, tabSportNames, turnedOffSports } from '../services/sport.service';
 import { verifyAccessToken } from '../middlewares/auth.middleware';
 import mongoose from 'mongoose';
 import { currencyOfSettings, DEFAULT_CURRENCY } from '../utils/currency';
-import { accessFor, activePlansOf } from '../services/access.service';
+import { accessFor, activePlansOf, applyAlternatives } from '../services/access.service';
 import UserSettingService from '../services/user-setting.service';
 import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.model';
 
@@ -49,7 +49,7 @@ export const SORT_OPTIONS = ['day-percentage', 'percentage-desc', 'percentage-as
 // The odds formats a user can choose in Bet Settings (the page converts the decimal odds it receives)
 const ODD_TYPES = ['decimal', 'american', 'fractional', 'probability'];
 
-type Viewer = { isLoggedIn: boolean; userSetting: IUserSetting | null; timezone: string; oddType: string; currency: string; allowed: string[] };
+type Viewer = { isLoggedIn: boolean; userSetting: IUserSetting | null; timezone: string; oddType: string; currency: string; allowed: string[]; aliases: Record<string, string> };
 
 // Who is asking: a logged-in user (with their settings) or a visitor
 const getViewer = async (req: Request): Promise<Viewer> => {
@@ -58,7 +58,7 @@ const getViewer = async (req: Request): Promise<Viewer> => {
   const authId = user?.user?.id;
   // The browser sends its own time zone; it is used for visitors and for users who have not chosen one
   const browserTimezone = validTimezone(req.body?.timezone);
-  if (!authId) return { isLoggedIn: false, userSetting: null, timezone: browserTimezone ?? DEFAULT_TIMEZONE, oddType: 'decimal', currency: DEFAULT_CURRENCY, allowed: [] };
+  if (!authId) return { isLoggedIn: false, userSetting: null, timezone: browserTimezone ?? DEFAULT_TIMEZONE, oddType: 'decimal', currency: DEFAULT_CURRENCY, allowed: [], aliases: {} };
   const [userSetting] = await new UserSettingService().getUserSetting({ authId: new mongoose.Types.ObjectId(authId as string) } as any);
   const saved: any = userSetting ?? {};
   // Bookmakers of their regions minus the ones they turned off, plus borrowed ones (monthly plan)
@@ -70,31 +70,17 @@ const getViewer = async (req: Request): Promise<Viewer> => {
     oddType: ODD_TYPES.includes(saved.oddType) ? saved.oddType : 'decimal',
     currency: currencyOfSettings(saved),
     allowed: access.allowed,
+    aliases: access.aliases,
   };
-};
-
-// Market definitions change rarely and are read for every list and every live update, so a copy is kept in memory:
-// a found dictionary for an hour (edits in the database show within the hour), a missing one for only a minute
-// (otherwise a sport added without its definitions would stay hidden from the list for the whole hour).
-// A server restart empties the copy.
-const FOUND_FOR_MS = 60 * 60_000;
-const MISSING_FOR_MS = 60_000;
-const definitionsCache = new Map<string, { at: number; data: any }>();
-const marketDefinitionsFor = async (sportName: string) => {
-  const name = `market_definition_${sportName}`.toLowerCase().replace(/ /g, "_");
-  const cached = definitionsCache.get(name);
-  if (cached && Date.now() - cached.at < (cached.data ? FOUND_FOR_MS : MISSING_FOR_MS)) return cached.data;
-  const found = await new UtilityService().getUtilityByName(name);
-  const data = found ? found.data : null;
-  definitionsCache.set(name, { at: Date.now(), data });
-  return data;
 };
 
 // Arbitrages exactly as this viewer may see them: market names added, then hidden details for visitors,
 // or the user's own sports, bookmakers and 1XBet clone for a logged-in user
 const prepareForViewer = async (arbitrages: any[], viewer: Viewer) => {
   let ready: any[] = [];
-  const bySport: Record<string, any[]> = groupBySport(arbitrages);
+  // A sport that is off for everyone is not shown, whatever the user chose
+  const on = (await activeSports()).map((x) => x.name);
+  const bySport: Record<string, any[]> = groupBySport(arbitrages.filter((a: any) => on.includes(a.sport)));
   for (const sportName of Object.keys(bySport)) {
     const definitions = await marketDefinitionsFor(sportName);
     if (definitions) ready = [...ready, ...formatArbitragesForWebView(bySport[sportName], definitions, viewer.timezone)];
@@ -102,12 +88,13 @@ const prepareForViewer = async (arbitrages: any[], viewer: Viewer) => {
   }
   if (!viewer.isLoggedIn) return anonymizeData(ready);
   const s: any = viewer.userSetting;
-  // Only arbitrages whose bookmakers are all in their regions (or borrowed), and their sports
-  return filterArbitragesByUserSettings(ready, {
+  // Only arbitrages whose bookmakers are all in their regions (or borrowed), and their sports, each shown under
+  // the site of a group (e.g. SportyBet / Football.com) they use
+  return applyAlternatives(filterArbitragesByUserSettings(ready, {
     bookmakers: viewer.allowed,
-    sports: Array.isArray(s?.sports) ? s.sports : ourSports.map((x) => x.name),
+    sports: on.filter((n) => !turnedOffSports(s).includes(n)), // not the ones they turned off
     clonedBookmakers: Array.isArray(s?.clonedBookmakers) ? s.clonedBookmakers : [],
-  });
+  }), viewer.aliases);
 };
 
 export const fetchArbitrages = async (req: Request, res: Response) => {
@@ -115,7 +102,12 @@ export const fetchArbitrages = async (req: Request, res: Response) => {
     const viewer = await getViewer(req);
     const { sport, gameType } = req.body;
     const filter: any = { gameType, status: 1 };
-    if (sport != "All") filter.sport = sport;
+    if (sport === "Others") {
+      // sports without their own tab in the header (read the list fresh first)
+      await activeSports();
+      filter.sport = { $nin: tabSportNames() };
+    }
+    else if (sport != "All") filter.sport = sport;
     const activeArbitrages = await new ArbitrageService().getActiveArbitrages(filter);
     const data = await prepareForViewer(activeArbitrages, viewer);
     const saved = (viewer.userSetting as any)?.sortBy;

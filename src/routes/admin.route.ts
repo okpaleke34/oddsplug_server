@@ -3,6 +3,7 @@ import * as admin from '../controllers/admin.controller';
 import * as engine from '../controllers/engine.controller';
 import { authenticateAdminToken } from '../middlewares/auth.middleware';
 import * as catalog from '../controllers/catalog.controller';
+import * as sport from '../controllers/sport.controller';
 const router = Router();
 
 // console.log("hello from admin routes")
@@ -41,7 +42,10 @@ router.post("/administrators/set-role",admin.AdministratorSetRole);
 router.get("/users-list",admin.UsersList);
 router.get("/users-countries",admin.UsersCountries);
 router.get("/users-sources",admin.UsersSources);
+router.get("/dashboard",admin.AdminDashboard);
 router.get("/catalog",catalog.getCatalogAdmin);
+router.get("/sports",sport.listSportsAdmin);
+router.post("/sports",sport.postSport);
 router.post("/bookmakers",catalog.postBookmaker);
 router.post("/regions",catalog.postRegion);
 router.post("/region-prices",catalog.postRegionPrices);
@@ -62,6 +66,9 @@ router.get("/system/scan-history/:scanId",engine.systemScanHistory);
 router.post("/system/revalidate-histories",engine.systemRevalidateHistories);
 router.get("/system/revalidate-history/:scanId",engine.systemRevalidateHistory);
 router.get("/system/servers",engine.systemServers);
+router.get("/system/server-options",engine.systemServerOptions);
+router.post("/system/servers",engine.saveSystemServer);
+router.put("/system/servers/:id",engine.saveSystemServer);
 
 // Connect Teams: engine > oddsplug_s_<sport> db
 router.get("/connect-teams/:sport/months",engine.connectTeamsMonths);

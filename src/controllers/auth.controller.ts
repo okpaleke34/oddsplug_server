@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken";
 import { randomInt } from "crypto";
 // import { auth } from '@/auth';
 import { Request, Response } from 'express';
+import { LEGACY_SPORT_NAMES } from '../services/sport.service';
 import AuthService from '../services/authentication.service';
 import fs from "fs"
 import { OAuth2Client } from 'google-auth-library';
@@ -10,7 +11,7 @@ import { currencyForCountry } from '../utils/currency';
 import { getCatalog, isOpenRegion, DEFAULT_REGION } from '../services/catalog.service';
 import { sanitizeFirstTouch, classifySource } from '../utils/first-touch';
 import ReferralService from '../services/referral.service';
-import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers,ourSports, sendMail, sendTelegramAlert, generateUsernameVariations, getIpInfo, upsertVerification, createToken } from '../utils/helpers';
+import { createUserAgent, generateAccessToken, generateRefreshToken,genID,ourBookmakers, sendMail, sendTelegramAlert, generateUsernameVariations, getIpInfo, upsertVerification, createToken } from '../utils/helpers';
 import bcrypt from 'bcryptjs';
 import UserDetailService from "../services/user-detail.service";
 import logger from '../utils/logger';
@@ -207,9 +208,9 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
     if(!userAccount) logger.error(`Registration: ${who} has no user details, they must be created by hand`);
 
     const bookmakers = ourBookmakers.map(b => b.name)
-    const sports = ourSports.map(s => s.name)
+    const sports = [...LEGACY_SPORT_NAMES] // the fixed list users' choices are read against (off sports included)
     const userSettingService = new UserSettingService()
-    const userSettingAccount = await attempt(`create the user settings of ${who}`, () => userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,timezone:timezone || "Africa/Lagos",currency:homeCurrency,region:homeRegion,regionPrompt:"chosen",disabledBookmakers:[],oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]}), 2);
+    const userSettingAccount = await attempt(`create the user settings of ${who}`, () => userSettingService.createUserSetting({authId,arbitrageAlert:100,bookmakers,sports,disabledSports:[],timezone:timezone || "Africa/Lagos",currency:homeCurrency,region:homeRegion,regionPrompt:"chosen",disabledBookmakers:[],oddType:"decimal",clonedBookmakers:[{parent:"1XBet",bookmaker:"1XBet",customURL:"https://1xbet.ng/"}]}), 2);
     if(!userSettingAccount) logger.error(`Registration: ${who} has no user settings, they must be created by hand`);
 
     // Access token is sent as a header with any request that needs authentication, it is not visible in the request. irt expires every 15 minutes so it is set and refreshed every time

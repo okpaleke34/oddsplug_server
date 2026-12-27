@@ -22,7 +22,7 @@ export const listRegions = async (req: Request, res: Response) => {
     const plans: any[] = await new SubscriptionService().getAllActivePlans();
     // The visitor's own country, to pre-select it at sign up (only when asked: it is one IP lookup)
     let detected: string | null = null;
-    if (req.query.detect === '1') {
+    if (req.query?.detect === '1') {
       const info: any = await getIpInfo(cleanupIPAddr(req)).catch(() => null);
       const code = typeof info?.countryCode === 'string' ? info.countryCode.toUpperCase() : '';
       detected = regions.some((r) => r.code === code) ? code : null;
@@ -66,7 +66,9 @@ export const myAccess = async (authId: any, settings?: any) => {
     openRegions: open.map((r) => ({ code: r.code, name: r.name, currency: r.currency })),
     regionNames: Object.fromEntries(regions.map((r) => [r.code, r.name])),
     // every shown bookmaker with its regions, so the page can group "your regions" and "other regions"
-    bookmakers: bookmakers.filter((b) => b.status === 1).map((b) => ({ name: b.name, icon: b.icon, link: b.link, regions: b.regions })),
+    bookmakers: bookmakers.filter((b) => b.status === 1).map((b) => ({ name: b.name, icon: b.icon, link: b.link, regions: b.regions, group: b.group || '' })),
+    // sites that show the same odds: the page shows one row per group with a choice of site
+    groups: access.groups,
   };
 };
 

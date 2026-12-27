@@ -9,6 +9,7 @@ type ExpiringArb = { _id: unknown; arbId: string; sport: string; gameType: strin
  * Mark arbitrages expired (status -1) and tell the browsers to remove them.
  * Used by the scanner's own expiry (post-arbitrages) and by the stale job below, so both behave the same.
  * The browser expects { status: "remove", data: [arbId, ...] } on "<sport>-<gameType>" and "all-<gameType>".
+ * Sent under "live:<room>" for the current website and under the plain room name for pages opened before it.
  */
 export async function expireAndAnnounce(io: Emitter, arbs: ExpiringArb[], extra: Record<string, unknown> = {}): Promise<number> {
   if (arbs.length === 0) return 0;
@@ -27,7 +28,10 @@ export async function expireAndAnnounce(io: Emitter, arbs: ExpiringArb[], extra:
     add(`${a.sport}-${a.gameType}`.toLowerCase(), a.arbId);
     add(`All-${a.gameType}`.toLowerCase(), a.arbId);
   }
-  for (const [room, arbIds] of rooms) io.emit(room, { status: 'remove', data: arbIds });
+  for (const [room, arbIds] of rooms) {
+    io.emit(room, { status: 'remove', data: arbIds });
+    io.emit(`live:${room}`, { status: 'remove', data: arbIds });
+  }
   return result.modifiedCount;
 }
 

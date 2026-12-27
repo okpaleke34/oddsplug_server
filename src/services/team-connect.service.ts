@@ -1,6 +1,6 @@
 import mongoose, { Connection, Model } from 'mongoose';
 import config from '../utils/config';
-import { ourSports } from '../utils/helpers';
+import { getSportsNow } from './sport.service';
 
 /**
  * Connect Teams (port of the legacy PHP team-sorting tool).
@@ -17,9 +17,9 @@ import { ourSports } from '../utils/helpers';
  */
 
 // Every sport has its own engine db (`oddsplug_s_<idName>`). Key = idName, value = display name.
-export const CONNECT_TEAM_SPORTS: Record<string, string> = Object.fromEntries(
-  ourSports.map((sport) => [sport.idName, sport.name])
-);
+// From the sports list (on and off): a sport that is off can still have its teams connected.
+export const connectTeamSportName = (idName: string): string | undefined =>
+  getSportsNow().sports.find((sport) => sport.idName === idName)?.name;
 
 export type TeamSide = 'home' | 'away';
 
@@ -54,7 +54,7 @@ interface SportModels {
 const sportModelCache = new Map<string, Promise<SportModels>>();
 
 const getSportModels = (sport: string): Promise<SportModels> => {
-  if (!CONNECT_TEAM_SPORTS[sport]) {
+  if (!connectTeamSportName(sport)) {
     throw new TeamConnectError(`Unsupported sport: ${sport}`);
   }
   let models = sportModelCache.get(sport);
@@ -424,7 +424,7 @@ const insertTeam = async (sport: string, sorted: Model<any>, name: string, recor
     alias: [],
     categories: [],
     tournaments: [],
-    sports: CONNECT_TEAM_SPORTS[sport],
+    sports: connectTeamSportName(sport),
     recorded_at: String(Math.floor(Date.now() / 1000)),
     recorded_by: recorder.username,
     recorded_ip: recorder.ip,

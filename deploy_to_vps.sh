@@ -1,138 +1,152 @@
 #!/bin/bash
 
-# ---------------------------------------
-# Deployment Script for Oddsplug VPS (Docker) #
-# ---------------------------------------
+# ---------------------------------------------------------------------------------------------------------
+# Backup API (oes1.oddsplug.com) on the German server (SSH shortcut oes-de, user okpaleke34, /opt/oddsplug_api)
+#
+# Uploads the code, builds the new image ON THE SERVER first (the running API is not touched while it builds),
+# then backs up the folder, keeps the old image as oddsplug-api:before-<stamp> and recreates the api container.
+# .env files are NEVER packed, uploaded, copied or overwritten: the server keeps its own /opt/oddsplug_api/.env.
+#
+# On its own:                 ./deploy_to_vps.sh
+# From deploy_server_to_prod.sh: it passes DEPLOY_SSH_SOCK (the shared SSH connection) and DEPLOY_STAMP.
+# Exit codes: 0 done, 10 stopped before anything changed on the server, 20 stopped after the server changed.
+# ---------------------------------------------------------------------------------------------------------
+set -euo pipefail
+cd "$(dirname "$0")"
 
-# CONFIG — UPDATE THESE
-VPS_PORT="22"
+VPS_TARGET="oes-de"                # ~/.ssh/config shortcut
 VPS_USER="okpaleke34"
-VPS_HOST="185.207.251.227"
-VPS_PATH="/opt/oddsplug_api"
-BACKUP_ROOT="/opt/oddsplug_backups"   # must be writable by VPS_USER (see the check on the server below)
+R="${ODP_TEST_ROOT:-}"             # set only by the stand-in tests; empty on a real deploy
+VPS_PATH="$R/opt/oddsplug_api"
+BACKUP_ROOT="$R/opt/oddsplug_backups"   # must be writable by VPS_USER (checked on the server below)
+SERVICE="api"                      # docker-compose.yml in this project
+IMAGE="oddsplug-api"
+CONTAINER="oddsplug_api"
+STAMP="${DEPLOY_STAMP:-$(date +%Y%m%d_%H%M%S)}"
 ZIP_NAME="oddsplug_vps_deploy.zip"
+REMOTE_ZIP="$R/tmp/oddsplug_vps_deploy.$STAMP.zip"
+ENV_FILES_RE='(^|/)\.env($|\.)'    # .env, .env.production, src/.env.local ...
 
-# .env files are NEVER packed or overwritten: the server keeps its own $VPS_PATH/.env
-ENV_FILES_RE='(^|/)\.env($|\.)'   # .env, .env.production, src/.env.local ...
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
-# Colors for beauty
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo ""
-echo "============================================================"
-echo "   Oddsplug VPS (Docker) Deployment"
-echo "   Target: $VPS_USER@$VPS_HOST:$VPS_PATH"
-echo "============================================================"
-
-echo ""
-echo "============================================================"
-echo "STEP 1: Creating clean production ZIP"
-echo "============================================================"
-echo "Zipping project (excluding junk)..."
-rm -f "$ZIP_NAME"
-
-zip -r "$ZIP_NAME" . \
-  -x "*.git*" \
-     "node_modules/*" \
-     "*.log" \
-     "build/*" \
-     "dist/*" \
-     "coverage/*" \
-     ".env" \
-     ".env.*" \
-     "*/.env" \
-     "*/.env.*" \
-     ".DS_Store" \
-     "*.zip" >/dev/null
-
-# Stop if an .env file got into the zip anyway
-if unzip -Z1 "$ZIP_NAME" | grep -Eq "$ENV_FILES_RE"; then
-  echo -e "${RED}The ZIP contains an .env file. Nothing was uploaded.${NC}"
-  unzip -Z1 "$ZIP_NAME" | grep -E "$ENV_FILES_RE"
+changed=0
+SOCK="${DEPLOY_SSH_SOCK:-}"
+SOCK_DIR=""
+cleanup() {
   rm -f "$ZIP_NAME"
-  exit 1
-fi
+  if [ -n "$SOCK_DIR" ]; then ssh -o ControlPath="$SOCK" -O exit "$VPS_TARGET" >/dev/null 2>&1 || true; rm -rf "$SOCK_DIR"; fi
+}
+trap cleanup EXIT
+way_back() {
+  echo "Way back for the backup API (oes-de):"
+  echo "  ssh $VPS_TARGET"
+  echo "  cd $VPS_PATH && cp -a $BACKUP_ROOT/backup.$STAMP/. $VPS_PATH/ \\"
+  echo "    && docker tag $IMAGE:before-$STAMP $IMAGE:latest && docker compose up -d --no-build --no-deps --force-recreate $SERVICE"
+}
+fail() {
+  echo -e "${RED}$1${NC}" >&2
+  if [ "$changed" = 1 ]; then way_back >&2; exit 20; fi
+  echo "Nothing was changed on the backup API server." >&2; exit 10
+}
 
-ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
-echo "ZIP created: $ZIP_NAME ($ZIP_SIZE)"
+# One shared SSH connection: log in once, every step below reuses it
+connect() {
+  if [ -z "$SOCK" ]; then SOCK_DIR="$(mktemp -d -t odp-ssh)"; SOCK="$SOCK_DIR/de"; fi
+  if ssh -o ControlPath="$SOCK" -O check "$VPS_TARGET" >/dev/null 2>&1; then return 0; fi
+  echo -e "${YELLOW}Login: user $VPS_USER on the German server ($VPS_TARGET, backup API oes1.oddsplug.com), to deploy the backup API.${NC}"
+  ssh -o ControlMaster=yes -o ControlPath="$SOCK" -o ControlPersist=1800 -fN "$VPS_TARGET"
+}
+rsh() { connect && ssh -o ControlMaster=no -o ControlPath="$SOCK" "$VPS_TARGET" "$@"; }
+# rbash <args...> < script: runs a bash script on the server with these arguments ($1, $2 ...)
+rbash() { local q; q="$(printf '%q ' "$@")"; rsh "bash -s -- $q"; }
 
 echo ""
 echo "============================================================"
-echo "STEP 2: Uploading to VPS"
+echo "   Backup API deploy: $VPS_USER@$VPS_TARGET:$VPS_PATH (stamp $STAMP)"
 echo "============================================================"
-echo "Uploading $ZIP_NAME..."
-scp -P "$VPS_PORT" "$ZIP_NAME" "$VPS_USER@$VPS_HOST:/tmp/$ZIP_NAME" \
-    || { echo -e "${RED}SCP failed! Exiting.${NC}"; exit 1; }
-
-echo -e "${GREEN}Upload complete!${NC} Connecting to server..."
-echo ""
-
-# The server part stops at the first error (set -e): then this script stops too, instead of saying "complete"
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" bash << EOF || { echo -e "${RED}Deployment on the server FAILED (see above). Nothing after the failed step was done.${NC}"; rm -f "$ZIP_NAME"; exit 1; }
-set -e
 
 echo ""
-echo "------------------------------------------------------------"
-echo "Server Deployment Begins (Docker)"
-echo "------------------------------------------------------------"
+echo "STEP 1: Creating the ZIP (no .env, no node_modules, no build)"
+rm -f "$ZIP_NAME"
+zip -qr "$ZIP_NAME" . \
+  -x "*.git*" "node_modules/*" "*.log" "logs/*" "build/*" "dist/*" "coverage/*" "tmp/*" \
+     ".env" ".env.*" "*/.env" "*/.env.*" ".DS_Store" "*.zip" || fail "Could not create the ZIP."
+if unzip -Z1 "$ZIP_NAME" | grep -Eq "$ENV_FILES_RE"; then fail "The ZIP contains an .env file. Nothing was uploaded."; fi
+echo "ZIP created: $ZIP_NAME ($(du -h "$ZIP_NAME" | cut -f1))"
 
-# Checks first: runs as $VPS_USER (not root), so the folders must belong to that user
-fail() { echo -e "${RED}\$1${NC}"; rm -f "/tmp/$ZIP_NAME"; exit 1; }
-[ -d "$VPS_PATH" ] && [ -w "$VPS_PATH" ] || fail "$VPS_PATH is missing or not writable by $VPS_USER. Once, as root: mkdir -p $VPS_PATH && chown $VPS_USER: $VPS_PATH"
-mkdir -p "$BACKUP_ROOT" 2>/dev/null || true; [ -w "$BACKUP_ROOT" ] || fail "$BACKUP_ROOT is not writable by $VPS_USER. Once, as root: mkdir -p $BACKUP_ROOT && chown $VPS_USER: $BACKUP_ROOT"
+echo ""
+echo "STEP 2: Checking the server (read only)"
+connect || fail "Login to $VPS_TARGET failed."
+rbash "$VPS_PATH" "$BACKUP_ROOT" "$CONTAINER" <<'EOF' || fail "The server check failed (see above)."
+set -euo pipefail
+P="$1"; B="$2"; C="$3"
+[ -d "$P" ] && [ -w "$P" ] || { echo "$P is missing or not writable. Once, as root: mkdir -p $P && chown $(id -un): $P"; exit 1; }
+mkdir -p "$B" 2>/dev/null || true
+[ -w "$B" ] || { echo "$B is not writable. Once, as root: mkdir -p $B && chown $(id -un): $B"; exit 1; }
 # docker-compose.yml mounts .env: without the file Docker would create a FOLDER called .env
-[ -f "$VPS_PATH/.env" ] || fail "$VPS_PATH/.env is missing. Copy the server's .env there first (it is never uploaded by this script)."
-docker info >/dev/null 2>&1 || fail "$VPS_USER cannot use Docker. Once, as root: usermod -aG docker $VPS_USER (then log in again)"
-if unzip -Z1 "/tmp/$ZIP_NAME" | grep -Eq '$ENV_FILES_RE'; then fail "The uploaded ZIP contains an .env file. Nothing was changed."; fi
-
-cd "$VPS_PATH"
-
-# Backup current version
-echo ""
-echo "Backing up current app..."
-BACKUP_DIR="backup.\$(date +%Y%m%d_%H%M%S)"
-mkdir -p -m 700 "$BACKUP_ROOT/\$BACKUP_DIR"   # it holds a copy of .env: only $VPS_USER can read it
-echo "Copying current state to backup (excluding new zip)..."
-
-shopt -s extglob dotglob nullglob
-cp -a !(oddsplug_vps_deploy.zip|*.zip) "$BACKUP_ROOT/\$BACKUP_DIR"/ 2>/dev/null || true
-shopt -u extglob dotglob nullglob
-
-echo -e "${GREEN}Backup created: $BACKUP_ROOT/\$BACKUP_DIR${NC}"
-
-# Extract new version
-echo ""
-echo "Extracting new code..."
-# -x: an .env file is never written, even if one were in the ZIP
-unzip -o "/tmp/$ZIP_NAME" -x '.env' '.env.*' '*/.env' '*/.env.*' >/dev/null
-rm -f "/tmp/$ZIP_NAME"
-echo -e "${GREEN}New version extracted!${NC}"
-
-# Restart Docker
-echo ""
-echo "Rebuilding & restarting Docker services (zero-downtime)..."
-docker compose up -d --build --force-recreate --remove-orphans
-echo -e "${GREEN}Docker containers updated and running!${NC}"
-
-echo ""
-echo "Cleaning old backups (keep last 5)..."
-cd "$BACKUP_ROOT"
-ls -1dt backup.* 2>/dev/null | tail -n +6 | xargs rm -rf || true
-
-echo ""
-echo "------------------------------------------------------------"
-echo -e "${GREEN}VPS DEPLOYMENT COMPLETED SUCCESSFULLY!${NC}"
-echo "------------------------------------------------------------"
+[ -f "$P/.env" ] || { echo "$P/.env is missing (this script never uploads it)."; exit 1; }
+docker info >/dev/null 2>&1 || { echo "$(id -un) cannot use Docker. Once, as root: usermod -aG docker $(id -un)"; exit 1; }
+docker inspect -f '{{.Image}}' "$C" >/dev/null 2>&1 || { echo "The container $C is not there: the first deploy must be done by hand."; exit 1; }
+echo "Server OK. Running now: $C $(docker inspect -f '{{.Image}}' "$C" | cut -c1-19)"
 EOF
 
-# Cleanup
-rm -f "$ZIP_NAME"
 echo ""
-echo "============================================================"
-echo -e "${GREEN}DEPLOYMENT COMPLETE — VPS is now running latest code!${NC}"
-echo "============================================================"
+echo "STEP 3: Uploading the ZIP"
+connect || fail "The connection to $VPS_TARGET was lost."
+scp -q -o ControlMaster=no -o ControlPath="$SOCK" "$ZIP_NAME" "$VPS_TARGET:$REMOTE_ZIP" || fail "Upload failed."
+echo -e "${GREEN}Upload complete.${NC}"
 
+echo ""
+echo "STEP 4: Building the new image on the server (the running API is not touched)"
+rbash "$REMOTE_ZIP" "$BACKUP_ROOT/incoming.$STAMP" "$IMAGE:new-$STAMP" <<'EOF' || fail "The build on the server failed (see above)."
+set -euo pipefail
+Z="$1"; IN="$2"; NEW="$3"
+rm -rf "$IN"; mkdir -p "$IN"
+# never an .env file: the ZIP is checked before anything is unpacked
+if unzip -Z1 "$Z" | grep -Eq '(^|/)\.env($|\.)'; then echo "The uploaded ZIP holds an .env file."; exit 1; fi
+unzip -q -o "$Z" -d "$IN"
+if find "$IN" -name '.env' -o -name '.env.*' | grep -q .; then echo "The uploaded ZIP holds an .env file."; exit 1; fi
+docker build -t "$NEW" "$IN"
+EOF
+echo -e "${GREEN}New image built: $IMAGE:new-$STAMP${NC}"
 
+echo ""
+echo "STEP 5: Switching the backup API to the new version"
+changed=1
+rbash "$VPS_PATH" "$BACKUP_ROOT" "$STAMP" "$REMOTE_ZIP" "$IMAGE" "$SERVICE" "$CONTAINER" <<'EOF' || fail "Switching the backup API failed (see above)."
+set -euo pipefail
+P="$1"; B="$2"; S="$3"; Z="$4"; I="$5"; SVC="$6"; C="$7"
+echo "Backing up $P to $B/backup.$S (without .env, logs and ZIPs)..."
+mkdir -p -m 700 "$B/backup.$S"
+cd "$P"
+shopt -s extglob dotglob nullglob
+items=( !(.env|.env.*|logs|*.zip) )
+shopt -u extglob dotglob nullglob
+if [ ${#items[@]} -gt 0 ]; then cp -a "${items[@]}" "$B/backup.$S/"; fi
+OLD="$(docker inspect -f '{{.Image}}' "$C")"
+docker tag "$OLD" "$I:before-$S"
+echo "Old image kept as $I:before-$S"
+if unzip -Z1 "$Z" | grep -Eq '(^|/)\.env($|\.)'; then echo "The uploaded ZIP holds an .env file."; exit 1; fi
+unzip -q -o "$Z"
+docker tag "$I:new-$S" "$I:latest"
+docker compose up -d --no-build --no-deps --force-recreate "$SVC"
+EOF
+
+echo ""
+echo "STEP 6: Checking the container runs the new image"
+rbash "$IMAGE" "$STAMP" "$CONTAINER" "$BACKUP_ROOT" "$REMOTE_ZIP" <<'EOF' || fail "The backup API container is not running the new image (see above)."
+set -euo pipefail
+I="$1"; S="$2"; C="$3"; B="$4"; Z="$5"
+sleep 3
+[ "$(docker inspect -f '{{.State.Running}}' "$C")" = true ] || { echo "$C is not running."; exit 1; }
+[ "$(docker inspect -f '{{.Image}}' "$C")" = "$(docker image inspect -f '{{.Id}}' "$I:new-$S")" ] || { echo "$C does not run $I:new-$S."; exit 1; }
+echo "Running the new image. Cleaning up (keeps the last 5 folder backups and 3 old images)..."
+rm -rf "$B/incoming.$S" "$Z"
+docker rmi "$I:new-$S" >/dev/null
+cd "$B" && ls -1dt backup.* 2>/dev/null | tail -n +6 | while read -r d; do rm -rf "$d"; done
+docker images "$I" --format '{{.Tag}}' | grep '^before-' | sort -r | tail -n +4 | while read -r t; do docker rmi "$I:$t" >/dev/null || true; done
+EOF
+
+echo ""
+echo -e "${GREEN}Backup API deployed (stamp $STAMP).${NC}"
+way_back

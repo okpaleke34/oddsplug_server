@@ -268,7 +268,7 @@ info "1. Main API   api.oddsplug.com  : $UK $UK_DIR, pull + recreate ONLY servic
 info "2. Backup API oes1.oddsplug.com : $DE $DE_DIR, build there + recreate service api (folder backup.$DEPLOY_STAMP)"
 say "${BOLD}WHAT RUNS NOW${NC}"
 info "Main API:   $COUNT container(s) $UK_CTR, $REPO@$OLD_DIGEST (created $OLD_CREATED)"
-info "Backup API: oddsplug_api, image $DE_IMAGE… (created $DE_CREATED)"
+info "Backup API: oddsplug_api, image ${DE_IMAGE}… (created $DE_CREATED)"
 info "Watchtower on $UK: $([ "${WATCHTOWER:-0}" -gt 0 ] && echo running || echo 'not seen')"
 say "${BOLD}WAY BACK${NC}"
 pushed=1; uk_changed=1; de_rc=20; way_back; pushed=0; uk_changed=0; de_rc=0

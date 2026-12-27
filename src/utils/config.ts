@@ -57,7 +57,11 @@ const config = {
         baseURL: (process.env.PAYSTACK_BASE_URL || "https://api.paystack.co").replace(/\/+$/, ""), // changed only for tests
         // currencies our Paystack account takes (all counted in hundredths: 100 kobo = 1 naira)
         currencies: (process.env.PAYSTACK_CURRENCIES || "NGN,GHS,KES,ZAR,USD").split(",").map((c) => c.trim().toUpperCase()).filter(Boolean),
+        // a test key (sk_test_) works only with MongoDB on this computer, or on these hosts (test containers, comma separated)
+        testDbHosts: (process.env.PAYSTACK_TEST_DB_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
     },
+    // The payment re-check job: on in production; elsewhere only with PAYMENT_CHECK_JOB=on (tests, the local Paystack test)
+    paymentCheckJob: process.env.NODE_ENV === "production" || process.env.PAYMENT_CHECK_JOB === "on",
     // Old subscribe pages (opened before the payment check was deployed): accepted until 7 days after this
     // date (ISO, e.g. 2027-01-05). Not set = off.
     legacySubscribeFrom: process.env.LEGACY_SUBSCRIBE_FROM || "",

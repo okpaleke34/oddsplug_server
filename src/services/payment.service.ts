@@ -21,20 +21,55 @@ import logger from '../utils/logger';
  * is still granted.
  */
 export class PaymentError extends Error {
-  constructor(message: string, public code = 400) { super(message); }
+  constructor(message: string, public code = 400, public retryAfterSeconds?: number) { super(message); }
 }
 
-export const MAX_OPEN_PAYMENTS = 3; // unfinished checkouts per user (created in the last CHECK_FOR_MS)
+// checkouts a user may start (opening and closing Paystack's window is normal, so these are generous)
+export const START_LIMITS = [
+  { windowMs: 30 * 60_000, max: 10, label: '30 minutes' },
+  { windowMs: 24 * 3600_000, max: 30, label: '24 hours' },
+];
 export const CHECK_FOR_MS = 48 * 3600_000; // scheduled re-checks stop 48 hours after the checkout started
 export const GRANT_TAKEOVER_MS = 2 * 60_000; // "granting" older than this is finished by another server
 const CHECK_LEASE_MS = 45_000; // one check at a time per payment
 const CONFIRM_EVERY_MS = 10_000; // the browser's confirm asks Paystack at most this often per payment
-const REUSE_FOR_MS = 30 * 60_000; // the same plan again soon, never opened at Paystack: the same reference
 const RECHECK_MINUTES = [1, 2, 5, 10, 30]; // then every hour
 const LEGACY_DAYS = 7;
 const LEGACY_PAID_WITHIN_MS = 24 * 3600_000;
 
 const toMinor = (amount: number) => Math.round(Number(amount) * 100); // 100 kobo = 1 naira (also pesewas, cents)
+/** "in 12 minutes", "in about 3 hours" */
+export const waitText = (ms: number) => {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (minutes < 90) return `in ${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return `in about ${Math.round(minutes / 60)} hours`;
+};
+
+/** Refuses a new checkout when the user started too many lately, saying when they can try again. */
+async function checkStartLimits(authId: unknown, now: Date) {
+  const longest = Math.max(...START_LIMITS.map((l) => l.windowMs));
+  const most = Math.max(...START_LIMITS.map((l) => l.max));
+  const recent: any[] = await PaymentModel.find({ authId, source: 'checkout', createdAt: { $gte: new Date(now.getTime() - longest) } })
+    .select('createdAt').sort({ createdAt: -1 }).limit(most).lean();
+  let retryAt = 0;
+  let hit: (typeof START_LIMITS)[number] | null = null;
+  for (const limit of START_LIMITS) {
+    const inWindow = recent.filter((p) => new Date(p.createdAt).getTime() >= now.getTime() - limit.windowMs);
+    if (inWindow.length >= limit.max) {
+      // one more is allowed when the oldest of the last `max` checkouts leaves the window
+      const at = new Date(inWindow[limit.max - 1].createdAt).getTime() + limit.windowMs;
+      if (at > retryAt) { retryAt = at; hit = limit; }
+    }
+  }
+  if (hit) {
+    const wait = retryAt - now.getTime();
+    throw new PaymentError(
+      `You have started ${hit.max} payments in the last ${hit.label}. You can try again ${waitText(wait)}. ` +
+      'If you have paid, your plan starts as soon as Paystack confirms it.',
+      429, Math.ceil(wait / 1000));
+  }
+}
+
 const newReference = () => `op_${crypto.randomBytes(12).toString('hex')}`;
 const REFERENCE_RE = /^[A-Za-z0-9._=-]{1,100}$/;
 
@@ -84,15 +119,8 @@ export async function startPayment(auth: any, input: { planId?: unknown; region?
   const amountMinor = toMinor(price.amount);
   const now = new Date();
 
-  // the same plan again soon, and Paystack never saw the first one: give the same reference (no new record)
-  const open: any[] = await PaymentModel.find({ authId: auth._id, status: { $in: ['pending', 'granting'] }, createdAt: { $gte: new Date(now.getTime() - CHECK_FOR_MS) } }).lean();
-  const same = open.find((p) => String(p.planId) === String(plan._id) && p.region === regionCode && p.amountMinor === amountMinor &&
-    p.currency === currency && p.status === 'pending' && (!p.gatewayStatus || p.gatewayStatus === 'not_found') &&
-    now.getTime() - new Date(p.createdAt).getTime() < REUSE_FOR_MS);
-  if (same) return { reference: same._id, amount: same.amount, amountMinor, currency, email: same.email, planName: same.planName };
-  if (open.length >= MAX_OPEN_PAYMENTS) {
-    throw new PaymentError('You have payments that are still being checked. Please wait a few minutes, or contact support.', 429);
-  }
+  // a new reference every time: Paystack may already know an earlier one (a window opened and closed) and refuse it
+  await checkStartLimits(auth._id, now);
 
   const payment = await PaymentModel.create({
     _id: newReference(), authId: auth._id, email: String(auth.email), planId: plan._id, planName: plan.name,
@@ -263,9 +291,14 @@ export async function runPaymentChecks(limit = 25) {
 }
 
 export function startPaymentCheckJob(everyMs = 30_000) {
+  if (!config.paymentCheckJob) {
+    logger.info('Payment re-check job is off (NODE_ENV is not production; PAYMENT_CHECK_JOB=on turns it on)');
+    return null;
+  }
+  logger.info('Payment re-check job is on');
   let running = false;
   const tick = async () => {
-    if (running || !config.paystack.secretKey) return;
+    if (running || !paystackReady()) return;
     running = true;
     try { await runPaymentChecks(); } catch (error: any) { logger.error(`Payment check job failed: ${error?.message ?? error}`); }
     finally { running = false; }

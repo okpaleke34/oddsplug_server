@@ -9,7 +9,10 @@ import { paystackReady, validWebhookSignature } from '../services/paystack.servi
 const clientIp = (req: Request) => { try { return cleanupIPAddr(req) || undefined; } catch { return undefined; } };
 
 const fail = (res: Response, error: any, what: string) => {
-  if (error instanceof PaymentError) return res.status(error.code).json({ status: false, message: error.message });
+  if (error instanceof PaymentError) {
+    if (error.retryAfterSeconds) res.set('Retry-After', String(error.retryAfterSeconds));
+    return res.status(error.code).json({ status: false, message: error.message });
+  }
   logger.error(`${what}: ${error?.message ?? error}`);
   return res.status(500).json({ status: false, message: 'Something went wrong. You have not been charged twice: check your subscriptions before trying again.' });
 };

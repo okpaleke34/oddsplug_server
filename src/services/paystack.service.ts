@@ -25,12 +25,36 @@ export type VerifyResult = {
   message?: string;
 };
 
-let warnedNoKey = false;
+/** True when every MongoDB host is this computer (or a test container named in PAYSTACK_TEST_DB_HOSTS). */
+export function isTestDatabase(uri: string, testHosts: string[] = config.paystack.testDbHosts) {
+  const m = /^mongodb:\/\/([^/?#]*)/i.exec(String(uri ?? '').trim()); // mongodb+srv:// is always a remote cluster
+  if (!m) return false;
+  const hosts = m[1].slice(m[1].lastIndexOf('@') + 1).split(',').map((h) => {
+    const host = h.trim().toLowerCase();
+    return host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.replace(/:\d+$/, '');
+  });
+  const local = ['localhost', '127.0.0.1', '::1', ...testHosts];
+  return hosts.length > 0 && hosts.every((h) => h !== '' && local.includes(h));
+}
+
+/** Why payments are off, or null when they work. */
+export function paystackBlockReason(): string | null {
+  const key = config.paystack.secretKey;
+  if (!key) return 'PAYSTACK_SECRET_KEY is not set';
+  if (key.startsWith('sk_test_') && !isTestDatabase(config.db.connectionString)) {
+    return 'PAYSTACK_SECRET_KEY is a test key (sk_test_) but MongoDB is not on this computer or a test container: ' +
+      'payments are off, so a test payment can never give a plan in a real database';
+  }
+  return null;
+}
+
+const warned = new Set<string>();
 export const paystackReady = () => {
-  if (!config.paystack.secretKey) {
-    if (!warnedNoKey) {
-      warnedNoKey = true;
-      logger.error('PAYSTACK_SECRET_KEY is not set: payments are refused before checkout, and no payment can be checked');
+  const reason = paystackBlockReason();
+  if (reason) {
+    if (!warned.has(reason)) {
+      warned.add(reason);
+      logger.error(`${reason}. Payments are refused before checkout, and no payment can be checked.`);
     }
     return false;
   }
@@ -40,7 +64,7 @@ export const paystackReady = () => {
 const TIMEOUT_MS = 15_000;
 
 export async function verifyTransaction(reference: string): Promise<VerifyResult> {
-  if (!paystackReady()) return { state: 'error', message: 'PAYSTACK_SECRET_KEY is not set' };
+  if (!paystackReady()) return { state: 'error', message: paystackBlockReason() ?? 'Payments are off' };
   const url = `${config.paystack.baseURL}/transaction/verify/${encodeURIComponent(reference)}`;
   let response: Response;
   try {

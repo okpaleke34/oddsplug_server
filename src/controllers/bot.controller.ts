@@ -1,7 +1,8 @@
 import { Request, Response } from 'express';
 import logger from '../utils/logger';
 import webpush from "web-push";
-import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, sportsIcons } from "../utils/helpers";
+import { translateBookmakerMarket,formatArbitragesForWebView, filterArbList, sportsIcons, validTimezone, DEFAULT_TIMEZONE } from "../utils/helpers";
+import momentTZ from "moment-timezone";
 import { isSportOn, marketDefinitionsFor, turnedOffSports } from '../services/sport.service';
 import { noteMarketCodes } from '../services/missing-market-names.service';
 import ArbitrageService from '../services/arbitrage.service';
@@ -26,8 +27,9 @@ const LIVE = (room: string) => `live:${room}`
 
 // Tell the users whose alert rules (or, with no rules, their "alert at %" level) match this arbitrage.
 // Returns counts so the caller can log them.
-// `textFor` (optional) writes the title and body for the arbitrage as one user sees it (their site of a group)
-export const sendNotificationService = async (title: string, body: string, arb: AlertArbitrage, url = "https://oddsplug.com", textFor?: (arb: any) => { title: string; body: string })=>{
+// `textFor` (optional) writes the title and body for the arbitrage as one user sees it (their site of a group,
+// times in their own time zone)
+export const sendNotificationService = async (title: string, body: string, arb: AlertArbitrage, url = "https://oddsplug.com", textFor?: (arb: any, timezone: string) => { title: string; body: string })=>{
     try{
       const authService = new AuthService();
       const devices = await authService.getAlertDevices();
@@ -56,7 +58,8 @@ export const sendNotificationService = async (title: string, body: string, arb: 
       // one message per wording (most users share one)
       const byText = new Map<string, { title: string; body: string; targets: typeof targets }>()
       targets.forEach((t) => {
-        const text = textFor(mine[devices.indexOf(t)] ?? arb)
+        const d = devices[devices.indexOf(t)]
+        const text = textFor(mine[devices.indexOf(t)] ?? arb, validTimezone(d?.settings?.timezone) ?? DEFAULT_TIMEZONE)
         const key = `${text.title}|${text.body}`
         const entry = byText.get(key) ?? { ...text, targets: [] as typeof targets }
         entry.targets.push(t)
@@ -133,11 +136,20 @@ export const arbitrageLink = (arb: any) => {
     return `https://oddsplug.com/?${params.toString()}`
 }
 
+// End of a push alert's title: " • Live", or the start in the user's time zone (" • 28 Dec, 18:30");
+// nothing when the start time is unknown
+export const startText = (arb: any, timezone: string) => {
+    if (String(arb?.gameType).toLowerCase() === 'live') return ' • Live'
+    const start = Number(arb?.startAtTimestamp ?? arb?.startAt)
+    if (!Number.isFinite(start) || start <= 0) return ''
+    return ` • ${momentTZ.unix(start).tz(timezone).format('D MMM, HH:mm')}`
+}
+
 const pushArbitrage = async (arb: any, emitStatus = 'new') => {
     // each connected user's own Telegram alert (their regions, rules and plan); not awaited, never throws
     sendPersonalTelegramAlerts(arb, emitStatus)
-    const textFor = (a: any) => ({
-        title: `${a.arbPercentage}% ${a.sport} arbitrage`,
+    const textFor = (a: any, timezone: string = DEFAULT_TIMEZONE) => ({
+        title: `${a.arbPercentage}% • ${a.sport} arbitrage${startText(a, timezone)}`,
         body: `${a.bookmakers[0]?.teams ?? ""} · ${a?.market?.name ?? a.marketCode} · ${a.bookmakers.map((b: any) => b.bookmaker).join(" + ")}`,
     })
     const { title, body } = textFor(arb)
@@ -147,7 +159,7 @@ const pushArbitrage = async (arb: any, emitStatus = 'new') => {
         gameType: arb.gameType,
         startAt: arb.startAtTimestamp ?? arb.startAt,
         bookmakers: arb.bookmakers,
-    }, arbitrageLink(arb), (a) => textFor({ ...arb, bookmakers: a.bookmakers }))
+    }, arbitrageLink(arb), (a, timezone) => textFor({ ...arb, bookmakers: a.bookmakers }, timezone))
 }
 
 export const sendNotification = async (req: Request, res: Response)=>{

@@ -15,6 +15,7 @@ import betRoutes from './routes/bet.route';
 import authRoutes from './routes/auth.route';
 import botRoutes from './routes/bot.route';
 import logRoutes from './routes/log.route';
+import emailRoutes from './routes/email.route';
 
 // import { Server as SocketIOServer} from 'socket.io';
 import { initSocket } from './utils/socket';
@@ -166,6 +167,7 @@ app.use('/v1/bet/', betRoutes);
 app.use('/v1/auth/', authRoutes);
 app.use('/v1/bot/', botRoutes);
 app.use('/v1/logs/', logRoutes);
+app.use('/v1/email/', emailRoutes);
 
 // Serve static files from the /assets directory
 // This allows the client to access the files in the /assets directory eg http://localhost:4001/assets/countries.json

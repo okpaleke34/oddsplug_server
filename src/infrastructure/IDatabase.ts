@@ -3,6 +3,7 @@ import { ISupportRepository } from './repositories/support.interface';
 import { IActivityRepository } from './repositories/activity.interface';
 import { IBroadcastRepository } from './repositories/broadcast.interface';
 import { IBroadcastRecipientRepository } from './repositories/broadcast-recipient.interface';
+import { IEmailUnsubscribeRepository } from './repositories/email-unsubscribe.interface';
 import { IUserSettingRepository } from './repositories/user-setting.interface';
 import { IAdministratorRepository } from './repositories/administrator.interface';
 import { IArbitrageRepository } from './repositories/arbitrage.interface';
@@ -27,6 +28,7 @@ export interface IDatabase {
   activity: IActivityRepository;
   broadcast: IBroadcastRepository;
   broadcastRecipient: IBroadcastRecipientRepository;
+  emailUnsubscribe: IEmailUnsubscribeRepository;
   userSetting: IUserSettingRepository;
   exclusionRule: IExclusionRuleRepository;
   authentication: IAuthenticationRepository;

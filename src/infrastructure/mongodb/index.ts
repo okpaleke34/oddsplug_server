@@ -6,6 +6,7 @@ import { SupportRepository } from './repositories/support.repository';
 import { ActivityRepository } from './repositories/activity.repository';
 import { BroadcastRepository } from './repositories/broadcast.repository';
 import { BroadcastRecipientRepository } from './repositories/broadcast-recipient.repository';
+import { EmailUnsubscribeRepository } from './repositories/email-unsubscribe.repository';
 import { UserSettingRepository } from './repositories/user-setting.repository';
 import { AdministratorRepository } from './repositories/administrator.repository';
 import { AuthenticationRepository } from './repositories/authentication.repository';
@@ -30,6 +31,8 @@ export class MongoDB implements IDatabase {
     broadcast: BroadcastRepository;
 
     broadcastRecipient: BroadcastRecipientRepository;
+
+    emailUnsubscribe: EmailUnsubscribeRepository;
 
     subscription: SubscriptionRepository;
 
@@ -61,6 +64,7 @@ export class MongoDB implements IDatabase {
     this.activity = new ActivityRepository();
     this.broadcast = new BroadcastRepository();
     this.broadcastRecipient = new BroadcastRecipientRepository();
+    this.emailUnsubscribe = new EmailUnsubscribeRepository();
     this.activity = new ActivityRepository();
     this.subscription = new SubscriptionRepository();
     this.userBet = new UserBetRepository();

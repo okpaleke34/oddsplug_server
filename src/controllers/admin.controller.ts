@@ -15,6 +15,7 @@ import SupportService from '../services/support.service';
 import SubscriptionService from '../services/subscription.service';
 import { ADMIN_ROOM, getSocketIO } from '../utils/socket';
 import { publishToQueue } from '../consumers/progress.consumer';
+import EmailUnsubscribeService, { normalizeEmail, unsubscribeLinks } from '../services/email-unsubscribe.service';
 import BroadcastService from '../services/broadcast.service';
 import BroadcastRecipientService from '../services/broadcast-recipient.service';
 
@@ -753,11 +754,29 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
 
     const batchId = crypto.randomUUID();
 
+    // Broadcasts (type 2) skip addresses that unsubscribed; transactional emails (type 1) go to everyone
+    const isBroadcast = Number(type) === 2
+    let sendTo: any[] = recipients
+    let skipped = 0
+    if (isBroadcast) {
+      const unsubscribed = await new EmailUnsubscribeService().unsubscribedAmong(recipients.map((r: any) => r?.email))
+      sendTo = recipients.filter((r: any) => !unsubscribed.has(normalizeEmail(r?.email)))
+      skipped = recipients.length - sendTo.length
+      if (!sendTo.length) {
+        return res.status(400).json({ status: false, message: `All ${skipped} recipient(s) unsubscribed from broadcast emails: nothing to send` });
+      }
+    }
+
     // 1. Save to DB 
     const authId = req.auth?._id
     const dispatcher = new mongoose.Types.ObjectId(authId)
     const broadcastService = new BroadcastService()
     const createBroadcast = await broadcastService.createBroadcast({ subject, body, medium, from, provider, type, dispatcher })
+
+    // Each broadcast recipient gets their own unsubscribe links (the email footer and the mail app's button)
+    if (isBroadcast) {
+      sendTo = sendTo.map((r: any) => ({ ...r, ...unsubscribeLinks(r.email, String(createBroadcast.id)) }))
+    }
 
     // 2. Publish to RabbitMQ (your producer logic)
     const job = {
@@ -767,9 +786,10 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
       title:title || "New Mail",
       body,
       provider,
+      type: Number(type),
       broadcastId:createBroadcast.id,
-      recipients,
-      total: recipients.length,
+      recipients: sendTo,
+      total: sendTo.length,
       timestamp: new Date().toISOString(),
     };
     // console.log(job)
@@ -780,7 +800,9 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
     // 3. Tell frontend: job queued, you can now listen for updates
     res.json({
       status: true,
-      message: 'Email batch queued for processing',
+      message: skipped
+        ? `Email batch queued for processing (${skipped} unsubscribed recipient(s) skipped)`
+        : 'Email batch queued for processing',
       data:batchId,
     });
 

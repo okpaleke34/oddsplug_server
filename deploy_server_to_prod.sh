@@ -56,8 +56,8 @@ way_back() {
     say "    docker buildx imagetools create -t $REPO:latest $REPO@$OLD_DIGEST"
     say "    ssh $UK 'cd $UK_DIR && docker compose pull $UK_SVC && docker compose up -d --no-deps --force-recreate --scale $UK_SVC=$API_CONTAINERS $UK_SVC'"
     if [ "$uk_changed" = 0 ]; then
-      say "    (The container was not recreated by this script, but :latest already points to the new image,"
-      say "     so Watchtower may switch to it on its own, with the old settings.)"
+      say "    (The container was not recreated, but :latest already points to the new image: put the old image back"
+      say "     as :latest before Watchtower runs again, or it switches to the new image with the old settings.)"
     fi
   fi
   if [ "$de_rc" = 20 ]; then
@@ -84,6 +84,7 @@ on_exit() {
     say "Way back:"
     way_back
   fi
+  resume_watchtower
   close_all
   rm -rf "$WORK"
   [ "$finished" = 1 ] || exit $(( rc == 0 ? 1 : rc ))
@@ -103,6 +104,41 @@ connect() {   # connect <shortcut> <user> <server text> <why>
 rsh()   { local h="$1"; shift; ssh -n -o ControlMaster=no -o ControlPath="$(declare_sock "$h")" "$h" "$@"; }
 rbash() { local h="$1"; shift; local q; q="$(printf '%q ' "$@")"; ssh -o ControlMaster=no -o ControlPath="$(declare_sock "$h")" "$h" "bash -s -- $q"; }
 close_all() { local h; for h in "$UK" "$DE"; do ssh -o ControlPath="$(declare_sock "$h")" -O exit "$h" >/dev/null 2>&1 || true; done; }
+
+# ---- Watchtower is paused while the image is pushed and the containers are recreated --------------------------
+# It checks for a new :latest every minute and recreates containers itself, with the OLD settings: on 28 Dec 2026
+# it made an extra API container in the middle of a deploy.
+watchtower_script() { cat <<'EOF'
+set -uo pipefail
+docker() { command docker "$@" </dev/null; }   # docker never reads the rest of this script
+if [ "$1" = start ]; then docker start "$2" >/dev/null && echo "  Watchtower runs again ($2)"; exit; fi
+rows="$(docker ps --format '{{.Names}}|{{.Image}}')" || { echo "  Could not list the containers"; exit 1; }
+name="$(printf '%s\n' "$rows" | grep -i '|.*watchtower' | cut -d'|' -f1 | head -n 1 || true)"
+[ -n "$name" ] || exit 0
+docker stop "$name" >/dev/null || { echo "  Could not pause Watchtower ($name)"; exit 1; }
+echo "WT_NAME=$name"
+EOF
+}
+WT_NAME=""   # set while this script keeps Watchtower paused
+pause_watchtower() {
+  connect "$UK" "$UK_USER" "the UK server (main API api.oddsplug.com)" "pause Watchtower during the deploy"
+  rbash "$UK" stop < <(watchtower_script) > "$WORK/wt" || { cat "$WORK/wt"; die "  Watchtower could not be paused."; }
+  WT_NAME="$(sed -n 's/^WT_NAME=//p' "$WORK/wt")"
+  if [ -n "$WT_NAME" ]; then info "Watchtower is paused ($WT_NAME)"
+  else info "${YELLOW}Watchtower is not running, so it was not paused and will not be started${NC}"; fi
+}
+# After the deploy, or when it stopped before the new image was pushed. After a stop with the new image pushed it stays
+# paused, so the containers do not change on their own while you look at the problem.
+resume_watchtower() {
+  [ -n "$WT_NAME" ] || return 0
+  if [ "$finished" = 1 ] || [ "$pushed" = 0 ]; then
+    if rbash "$UK" start "$WT_NAME" < <(watchtower_script); then WT_NAME=""; return 0; fi
+    say "${RED}  Watchtower did not start. Start it by hand:${NC}"
+  else
+    say "${YELLOW}Watchtower stays paused, so nothing changes on its own. When the problem is solved, start it:${NC}"
+  fi
+  say "  ssh $UK 'docker start $WT_NAME'"
+}
 
 # ---- remote check scripts (read only) ------------------------------------------------------------------------
 # Prints only "NAME: set / missing / empty", never a value
@@ -269,7 +305,7 @@ info "2. Backup API oes1.oddsplug.com : $DE $DE_DIR, build there + recreate serv
 say "${BOLD}WHAT RUNS NOW${NC}"
 info "Main API:   $COUNT container(s) $UK_CTR, $REPO@$OLD_DIGEST (created $OLD_CREATED)"
 info "Backup API: oddsplug_api, image ${DE_IMAGE}… (created $DE_CREATED)"
-info "Watchtower on $UK: $([ "${WATCHTOWER:-0}" -gt 0 ] && echo running || echo 'not seen')"
+info "Watchtower on $UK: $([ "${WATCHTOWER:-0}" -gt 0 ] && echo 'running, paused during the deploy' || echo 'not running')"
 say "${BOLD}WAY BACK${NC}"
 pushed=1; uk_changed=1; de_rc=20; way_back; pushed=0; uk_changed=0; de_rc=0
 say ""
@@ -278,6 +314,7 @@ read -r -p "Type yes to deploy: " answer
 
 # =============================================================================================================
 step 1
+pause_watchtower
 pushed=1   # from here :latest may point to the new image
 IMAGE_STAMP="$IMAGE_STAMP" DIGEST_FILE="$DIGEST_FILE" ./push_to_ghcr.sh
 NEW_DIGEST="$(cat "$DIGEST_FILE")"

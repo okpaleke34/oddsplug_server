@@ -135,8 +135,10 @@ export default class UserBetService {
     };
     if (subscriptionStart) facets.sinceSubscription = [mine, { $match: { createdAt: { $gte: subscriptionStart } } }, sums];
 
-    const wagers = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $ifNull: ['$$c.wager', 0] } } };
-    const returns = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $multiply: [{ $ifNull: ['$$c.odd', 0] }, { $ifNull: ['$$c.wager', 0] }] } } };
+    // Some saved bets hold odds and wagers as text ("2.10") or decimals: read them as numbers, anything unreadable as 0
+    const num = (field: string) => ({ $convert: { input: field, to: 'double', onError: 0, onNull: 0 } });
+    const wagers = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: num('$$c.wager') } };
+    const returns = { $map: { input: { $cond: [{ $isArray: '$calculatorValues' }, '$calculatorValues', []] }, as: 'c', in: { $multiply: [num('$$c.odd'), num('$$c.wager')] } } };
     const [result] = await this.getAggregate([
       { $match: { authId: new mongoose.Types.ObjectId(String(authId)), status: 1 } },
       { $addFields: { stake: { $sum: wagers }, minReturn: { $min: returns }, cur: { $ifNull: ['$currency', 'NGN'] } } }, // old bets have no currency: naira

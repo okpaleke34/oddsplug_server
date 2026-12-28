@@ -225,13 +225,15 @@ function calculateDailyProfits(data, currency = DEFAULT_CURRENCY) {
     const wagers = doc.calculatorValues;
 
     // Total wagered
-    const totalWager = wagers.reduce((sum, w) => sum + w.wager, 0);
+    // odds and wagers may be saved as text ("2.10") or decimals: always add them as numbers
+    const n = (v: any) => Number(v?.$numberDecimal ?? v) || 0;
+    const totalWager = wagers.reduce((sum, w) => sum + n(w?.wager), 0);
 
     // Winning return (based on `won` index)
     const wonIndex = doc.won;
     if (wonIndex == null || wonIndex < 0 || wonIndex >= wagers.length) return; // skip invalid
 
-    const winReturn = wagers[wonIndex].wager * wagers[wonIndex].odd;
+    const winReturn = n(wagers[wonIndex].wager) * n(wagers[wonIndex].odd);
 
     // Profit calculation
     const profit = parseFloat((winReturn - totalWager).toFixed(2));

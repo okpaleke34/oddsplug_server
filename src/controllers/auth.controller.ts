@@ -26,6 +26,7 @@ import BroadcastService from "../services/broadcast.service";
 import { getSocketIO } from "../utils/socket";
 import BroadcastRecipientService from "../services/broadcast-recipient.service";
 import SubscriptionService from "../services/subscription.service";
+import { verifyEmailBy } from "../services/email-verification.service";
 
 // Used only if the welcome broadcast (config.welcomeBroadcastId) is missing, so new users still get a welcome
 const DEFAULT_WELCOME_BODY = `<p>Your Oddsplug account is ready.</p>
@@ -200,8 +201,8 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
       referral.firstTouch = touch
       referral.referralSource = classifySource(touch, !!referral.referralCode)
     } catch (error: any) { logger.error(`Registration: could not save where ${email} came from: ${error?.message ?? error}`) }
-    const auth = await authService.createAuthentication({ email: email.trim(), password:hashedPassword ?? undefined,role:"user", username: username.trim(),devices:[userAgent],telegramChatId:"",verificationsArchive:[],verifications:[{type:"email", value:email || "",verifiedOn:emailVerified ? new Date() : false}], referral, ...(oauth ? {isOAuth:oauth.isOnlyLogin, Oauth:oauth.details} : {}) });
-    const status = {needsVerification:emailVerified ? false : "email", activeSubscriptions:[]} //{sub:"welcome",expire:""} TODO: Set this to 7 days from the registration time
+    const auth = await authService.createAuthentication({ email: email.trim(), password:hashedPassword ?? undefined,role:"user", username: username.trim(),devices:[userAgent],telegramChatId:"",verificationsArchive:[],verifications:[{type:"email", value:email || "",verifiedOn:emailVerified ? new Date() : false}], referral, ...(oauth ? {isOAuth:oauth.isOnlyLogin, Oauth:oauth.details} : {}), ...(emailVerified ? {} : {verifyEmailBy:new Date(), welcomeEmailPending:true}) });
+    const status = {needsVerification:emailVerified ? false : "email", activeSubscriptions:[], verifyBy: verifyEmailBy(auth, false)?.toISOString() ?? null}
     const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string, status }
 
     // ------------------------------------------------------------------------------------
@@ -235,30 +236,16 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
     const alert = `🆕 User 🙇🏽‍♂️\n${username} ${oauth ? 'signed up with Google' : 'registered'} at ${userAgent?.location} with ${userAgent?.model} ${userAgent?.type} and ${userAgent?.browser}`
     await attempt(`send the Telegram alert for ${who}`, () => sendTelegramAlert(alert))
 
-    // 3. Welcome email: the text saved in the welcome broadcast, or a short built-in one if that record is gone
-    await attempt(`queue the welcome email of ${who}`, async () => {
-      const broadcastService = new BroadcastService()
-      const welcome = await broadcastService.getBroadcastById(config.welcomeBroadcastId).catch(() => null)
-      if(!welcome){
-        logger.error(`Welcome email: broadcast ${config.welcomeBroadcastId} not found, sending the built-in welcome text to ${who}`)
-      }
-      const recipients = [{email:auth.email,name:auth.username,authId:auth.id}]
-      const job = {
-        batchId:"new-account-email",
-        from: welcome?.from ?? "no-reply@mail.oddsplug.com",
-        subject: welcome?.subject ?? "Welcome to Oddsplug",
-        title:"Welcome to Oddsplug",
-        body: welcome?.body ?? DEFAULT_WELCOME_BODY,
-        provider: welcome?.provider ?? 2,
-        broadcastId: welcome?.id,
-        recipients,
-        total: recipients.length,
-        timestamp: new Date().toISOString(),
-      };
-
-      // Publishing to the rabbitMQ Queue
-      await publishEmailJobs('transactional', [job]);
-    })
+    // 3. A verified address (Google) gets the welcome email now. A password sign up gets the verification
+    //    email; its welcome email follows once the address is verified (see `welcomeAfterVerification`).
+    if(emailVerified){
+      await attempt(`queue the welcome email of ${who}`, () => queueWelcomeEmail(auth))
+    } else {
+      await attempt(`queue the verification email of ${who}`, async () => {
+        const result = await queueVerificationEmail(auth)
+        if(!result.status) throw new Error(result.message)
+      })
+    }
 
 
     const newUser = {...user} as any
@@ -317,7 +304,8 @@ export const login = async (req: Request, res: Response) => {
         const authId = new mongoose.Types.ObjectId(auth.id as string);
         const subscriptionService = new SubscriptionService()
         const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
-        const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+        const verifyBy = verifyEmailBy(auth, activeSubscriptions.length > 0)?.toISOString() ?? null // when the app locks until the email is verified
+        const status = {needsVerification, activeSubscriptions:activeSubscriptions, verifyBy} 
         const user = {id: auth._id as string, email: auth.email as string, role: auth.role, username: auth.username, sec: auth.password as string, status }
         const accessToken = generateAccessToken(user);
         const refreshToken = generateRefreshToken(user); 
@@ -440,7 +428,7 @@ export const googleLogin = async (req: Request, res: Response) => {
       const authId = new mongoose.Types.ObjectId(existing.id as string);
       const subscriptionService = new SubscriptionService()
       const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
-      const user = {id: existing._id as string, email: existing.email as string, role: existing.role, username: existing.username, sec: (takeOver ? undefined : existing.password) as string, status: {needsVerification:false, activeSubscriptions} }
+      const user = {id: existing._id as string, email: existing.email as string, role: existing.role, username: existing.username, sec: (takeOver ? undefined : existing.password) as string, status: {needsVerification:false, activeSubscriptions, verifyBy:null} }
       const accessToken = generateAccessToken(user);
       const refreshToken = generateRefreshToken(user);
 
@@ -466,6 +454,8 @@ export const googleLogin = async (req: Request, res: Response) => {
         logger.info(`Google sign in took over ${existing._id}: the email was never verified, so the password was removed and all sessions ended`)
       }
       else await AuthenticationModel.updateOne({ _id: existing._id }, { $set: { Oauth: details, verifications, devices } });
+      // Google verified the address: a password sign up still waiting for its welcome email gets it now
+      if(takeOver) await welcomeAfterVerification(existing._id)
 
       const newUser = {...user} as any
       newUser.authId = newUser.id
@@ -519,7 +509,8 @@ export const SSHRoot = async (req: Request, res: Response) => {
         const authId = new mongoose.Types.ObjectId(auth.id as string);
         const subscriptionService = new SubscriptionService()
         const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
-        const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+        const verifyBy = verifyEmailBy(auth, activeSubscriptions.length > 0)?.toISOString() ?? null // when the app locks until the email is verified
+        const status = {needsVerification, activeSubscriptions:activeSubscriptions, verifyBy} 
         const user = {id: userAuth._id as string, email: userAuth.email as string, role: userAuth.role, username: userAuth.username, sec: userAuth.password as string, status  }
         const accessToken = generateAccessToken(user);
         const refreshToken = generateRefreshToken(user);
@@ -651,9 +642,11 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
 
     let needsVerification;
     let activeSubscriptions;
+    let verifyBy: string | null = null;
     if(user.status){
       needsVerification = user.status.needsVerification
       activeSubscriptions = user.status.activeSubscriptions
+      verifyBy = user.status.verifyBy ?? null
     }
     // Run the full check one out of five times, when the token has no status yet, and ALWAYS while the
     // user still needs to verify (so the "verify your email" popup goes away as soon as they have)
@@ -679,13 +672,14 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
 
         const authId = new mongoose.Types.ObjectId(user.id as string);
         activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
+        verifyBy = verifyEmailBy(auths[0], activeSubscriptions.length > 0)?.toISOString() ?? null
       }
       else{
         return res.status(200).json({status:false, message: "User not found" });
       }
     }
 
-    const status = {needsVerification, activeSubscriptions:activeSubscriptions}
+    const status = {needsVerification, activeSubscriptions:activeSubscriptions, verifyBy}
     user.status = status
 
     delete user.iat
@@ -739,6 +733,7 @@ export const implementEmailVerification = async (req: AuthRequest, res: Response
     if(!updateAuth){
       return res.json({ status:false, message:"We could not save your verification, please click the link in the email again." });
     }
+    await welcomeAfterVerification(auth._id)
     return res.json({ status:true, message:"Your email has been verified. You can go back to Oddsplug now.", data:{verified:true} });
   }
   catch(error:any) {
@@ -748,6 +743,41 @@ export const implementEmailVerification = async (req: AuthRequest, res: Response
 };
 
 // ================= AUTHENTICATED ROUTES ================= 
+
+/** The welcome email: the text saved in the welcome broadcast, or a short built-in one if that record is gone. */
+async function queueWelcomeEmail(auth: any) {
+  const welcome = await new BroadcastService().getBroadcastById(config.welcomeBroadcastId).catch(() => null)
+  if(!welcome){
+    logger.error(`Welcome email: broadcast ${config.welcomeBroadcastId} not found, sending the built-in welcome text to ${auth.username}`)
+  }
+  const recipients = [{email:auth.email,name:auth.username,authId:String(auth._id ?? auth.id)}]
+  const job = {
+    batchId:"new-account-email",
+    from: welcome?.from ?? "no-reply@mail.oddsplug.com",
+    subject: welcome?.subject ?? "Welcome to Oddsplug",
+    title:"Welcome to Oddsplug",
+    body: welcome?.body ?? DEFAULT_WELCOME_BODY,
+    provider: welcome?.provider ?? 2,
+    broadcastId: welcome?.id,
+    recipients,
+    total: recipients.length,
+    timestamp: new Date().toISOString(),
+  };
+  await publishEmailJobs('transactional', [job]);
+}
+
+/**
+ * Once an address is verified: the welcome email of a password sign up that is still waiting for it.
+ * Clearing the flag first makes sure it is sent once, even if the link is opened twice at the same time.
+ */
+async function welcomeAfterVerification(authId: any) {
+  try {
+    const claimed = await new AuthService().updateAuthentication({_id:authId, welcomeEmailPending:true} as any, {welcomeEmailPending:false} as any)
+    if(claimed) await queueWelcomeEmail(claimed)
+  } catch (error) {
+    logger.error(`Could not queue the welcome email after verification of ${authId}: ${error}`)
+  }
+}
 
 // Email verification limits: one email per minute, and at most 5 a day. Emails that the worker reports
 // as failed do not count (see `recordVerificationDelivery`), so a bad delivery never locks a user out.
@@ -762,84 +792,88 @@ const recentVerificationSends = (entry: any): number[] =>
     .filter((time: number) => Number.isFinite(time) && Date.now() - time < DAY_MS)
     .sort((a: number, b: number) => a - b);
 
+/**
+ * Make a new verification code and queue the email with its link. Keeps the limits (one a minute, 5 a day).
+ * Used by the "send" button and right after a password sign up.
+ */
+export async function queueVerificationEmail(auth: any): Promise<{ status: boolean; message: string; data: any }> {
+  const authService = new AuthService();
+  const email = auth.email as string
+  const current = (auth.verifications ?? []).find(v => v.type === "email" && v.value === email)
+  if(current?.verifiedOn instanceof Date){
+    return ({ status:true, message:"Your email is already verified.", data:{state:"verified"} });
+  }
+
+  // One email at a time...
+  const now = Date.now()
+  const sends = recentVerificationSends(current)
+  const waitSeconds = sends.length ? Math.ceil((sends[sends.length - 1] + VERIFICATION_COOLDOWN_SECONDS * 1000 - now) / 1000) : 0
+  if(waitSeconds > 0){
+    return ({ status:false, message:`An email was just sent. Please wait ${waitSeconds} second${waitSeconds === 1 ? "" : "s"} before asking for another one.`, data:{state:"cooldown", retryAfter:waitSeconds} });
+  }
+  // ...and a limited number a day
+  if(sends.length >= VERIFICATION_MAX_PER_DAY){
+    const retryAfter = Math.ceil((sends[0] + DAY_MS - now) / 1000)
+    const hours = Math.max(1, Math.ceil(retryAfter / 3600))
+    return ({ status:false, message:`We have already sent ${VERIFICATION_MAX_PER_DAY} verification emails to ${email} today. Please check your inbox and your spam/junk folder, or try again in about ${hours} hour${hours === 1 ? "" : "s"}. If this is not your email address, update it in your profile. If the problem continues, contact our support team.`, data:{state:"limit", retryAfter} });
+  }
+
+  // Keep the new code (it is also in the link) and note this send
+  const verificationCode = randomInt(100000, 1000000);
+  const sentAt = new Date(now)
+  const newEntry = {type: "email", value: email, verifiedOn: verificationCode, sentAt, sends: [...sends.map(time => new Date(time)), sentAt], delivery: "queued"}
+  const previousVerifications = auth.verifications ?? []
+  const {updatedVerifications} = upsertVerification(previousVerifications, newEntry)
+  const updateAuth = await authService.updateAuthentication({_id:auth._id as any},{verifications:updatedVerifications})
+  if(!updateAuth){
+    return ({ status:false, message:"We could not prepare the verification email. Please try again.", data:{state:"failed"} });
+  }
+
+  try {
+    const emailVerificationToken = createToken("emailVerification",{auth:auth._id,email,code:verificationCode}, config.verificationToken, true)
+    const confirmEmailBroadcastId = "699da1ebadf430117cc69dc4"
+    const broadcastService = new BroadcastService()
+    const confirmEmailBroadcast = await broadcastService.getBroadcastById(confirmEmailBroadcastId)
+    if(!confirmEmailBroadcast){
+      throw new Error(`the verification email template (broadcast ${confirmEmailBroadcastId}) was not found`)
+    }
+    const {from, subject, body: emailBody, provider} = confirmEmailBroadcast
+    const recipients = [{email,name:auth.username,authId:auth.id}]
+    const verificationLink = `${config.websiteURL}/verify-email/${emailVerificationToken}`
+    const body = emailBody.replace(/\{\{VERIFICATION_LINK\}\}/g, verificationLink);
+    const job = {
+      batchId:"verification-email",
+      from,
+      subject,
+      title:"Verify Email",
+      body,
+      provider,
+      broadcastId:confirmEmailBroadcast.id,
+      recipients,
+      total: recipients.length,
+      timestamp: new Date().toISOString(),
+    };
+
+    // Publishing to the rabbitMQ Queue
+    await publishEmailJobs('transactional', [job]);
+  }
+  catch(error:any) {
+    logger.error(`Verification email for ${email} was not queued: ${error?.message ?? error}`)
+    // An email that was never queued must not count as sent: put the previous state back
+    await authService.updateAuthentication({_id:auth._id as any},{verifications:previousVerifications})
+      .catch(restoreError => logger.error(`Could not restore the verifications of ${email}: ${restoreError}`))
+    return ({ status:false, message:"We could not send the verification email right now. Please try again in a few minutes.", data:{state:"failed"} });
+  }
+
+  return ({ status:true, message:`The verification email is on its way to ${email}.`, data:{state:"queued", retryAfter:VERIFICATION_COOLDOWN_SECONDS} });
+}
+
 export const sendVerificationMessage = async (req: AuthRequest, res: Response) => {
   try {
-
     const {verificationType} = req.body
-    const auth = req.auth
-    // get the type of verification
     if(verificationType == "email"){
-      const authService = new AuthService();
-      const email = auth.email as string
-      const current = (auth.verifications ?? []).find(v => v.type === "email" && v.value === email)
-      if(current?.verifiedOn instanceof Date){
-        return res.json({ status:true, message:"Your email is already verified.", data:{state:"verified"} });
-      }
-
-      // One email at a time...
-      const now = Date.now()
-      const sends = recentVerificationSends(current)
-      const waitSeconds = sends.length ? Math.ceil((sends[sends.length - 1] + VERIFICATION_COOLDOWN_SECONDS * 1000 - now) / 1000) : 0
-      if(waitSeconds > 0){
-        return res.json({ status:false, message:`An email was just sent. Please wait ${waitSeconds} second${waitSeconds === 1 ? "" : "s"} before asking for another one.`, data:{state:"cooldown", retryAfter:waitSeconds} });
-      }
-      // ...and a limited number a day
-      if(sends.length >= VERIFICATION_MAX_PER_DAY){
-        const retryAfter = Math.ceil((sends[0] + DAY_MS - now) / 1000)
-        const hours = Math.max(1, Math.ceil(retryAfter / 3600))
-        return res.json({ status:false, message:`We have already sent ${VERIFICATION_MAX_PER_DAY} verification emails to ${email} today. Please check your inbox and your spam/junk folder, or try again in about ${hours} hour${hours === 1 ? "" : "s"}. If this is not your email address, update it in your profile. If the problem continues, contact our support team.`, data:{state:"limit", retryAfter} });
-      }
-
-      // Keep the new code (it is also in the link) and note this send
-      const verificationCode = randomInt(100000, 1000000);
-      const sentAt = new Date(now)
-      const newEntry = {type: "email", value: email, verifiedOn: verificationCode, sentAt, sends: [...sends.map(time => new Date(time)), sentAt], delivery: "queued"}
-      const previousVerifications = auth.verifications ?? []
-      const {updatedVerifications} = upsertVerification(previousVerifications, newEntry)
-      const updateAuth = await authService.updateAuthentication({_id:auth._id as any},{verifications:updatedVerifications})
-      if(!updateAuth){
-        return res.json({ status:false, message:"We could not prepare the verification email. Please try again.", data:{state:"failed"} });
-      }
-
-      try {
-        const emailVerificationToken = createToken("emailVerification",{auth:auth._id,email,code:verificationCode}, config.verificationToken, true)
-        const confirmEmailBroadcastId = "699da1ebadf430117cc69dc4"
-        const broadcastService = new BroadcastService()
-        const confirmEmailBroadcast = await broadcastService.getBroadcastById(confirmEmailBroadcastId)
-        if(!confirmEmailBroadcast){
-          throw new Error(`the verification email template (broadcast ${confirmEmailBroadcastId}) was not found`)
-        }
-        const {from, subject, body: emailBody, provider} = confirmEmailBroadcast
-        const recipients = [{email,name:auth.username,authId:auth.id}]
-        const verificationLink = `${config.websiteURL}/verify-email/${emailVerificationToken}`
-        const body = emailBody.replace(/\{\{VERIFICATION_LINK\}\}/g, verificationLink);
-        const job = {
-          batchId:"verification-email",
-          from,
-          subject,
-          title:"Verify Email",
-          body,
-          provider,
-          broadcastId:confirmEmailBroadcast.id,
-          recipients,
-          total: recipients.length,
-          timestamp: new Date().toISOString(),
-        };
-
-        // Publishing to the rabbitMQ Queue
-        await publishEmailJobs('transactional', [job]);
-      }
-      catch(error:any) {
-        logger.error(`Verification email for ${email} was not queued: ${error?.message ?? error}`)
-        // An email that was never queued must not count as sent: put the previous state back
-        await authService.updateAuthentication({_id:auth._id as any},{verifications:previousVerifications})
-          .catch(restoreError => logger.error(`Could not restore the verifications of ${email}: ${restoreError}`))
-        return res.json({ status:false, message:"We could not send the verification email right now. Please try again in a few minutes.", data:{state:"failed"} });
-      }
-
-      return res.json({ status:true, message:`The verification email is on its way to ${email}.`, data:{state:"queued", retryAfter:VERIFICATION_COOLDOWN_SECONDS} });
+      return res.json(await queueVerificationEmail(req.auth));
     }
-
     res.json({ status:false, message:"This type of verification is not available yet." });
   }
   catch(error:any) {

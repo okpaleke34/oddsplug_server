@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticateUserToken } from '../middlewares/auth.middleware';
+import { requireVerifiedEmail } from '../middlewares/email-verified.middleware';
 import * as user from '../controllers/user.controller';
 import * as region from '../controllers/region.controller';
 import * as sport from '../controllers/sport.controller';
@@ -20,6 +21,7 @@ router.get("/get-tutorial-videos",user.getTutorialVideos);
 router.get("/get-logrocket-settings",user.getLogRocketSettings);
 
 router.use(authenticateUserToken);
+router.use(requireVerifiedEmail); // locked accounts must verify their email first (see the middleware for what stays open)
 
 router.get("/dashboard",user.dashboardInit);
 router.get("/bet-settings",user.betSettingsInit);

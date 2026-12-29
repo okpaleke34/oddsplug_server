@@ -54,6 +54,8 @@ const config = {
     sesEventsTopicArn: process.env.SES_EVENTS_TOPIC_ARN || "arn:aws:sns:eu-north-1:018429907169:ses-events",
     // The broadcast whose subject and body are the welcome email (edited on the admin email page)
     welcomeBroadcastId: process.env.WELCOME_BROADCAST_ID || "699da19a17c3c39481ce7935",
+    // Accounts made before this date (and not verified) may use the app until 7 days after it, then must verify
+    emailVerificationStart: process.env.EMAIL_VERIFICATION_START || "2026-12-29T00:00:00Z",
     mongoWebURL: process.env.MONGO_URI || "",
     mongoEngineURL: process.env.MONGO_ENGINE_URI || "",
     // Paystack, server only (never NEXT_PUBLIC_). Without it payments/start refuses before anyone pays.

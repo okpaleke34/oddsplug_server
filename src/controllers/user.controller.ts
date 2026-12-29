@@ -15,6 +15,7 @@ import AuthService from '../services/authentication.service';
 import UserService from '../services/user-detail.service';
 import UtilityService from '../services/utility.service';
 import SubscriptionService from '../services/subscription.service';
+import { verifyEmailBy } from '../services/email-verification.service';
 import UserSettingService from '../services/user-setting.service';
 import ArbitrageService from '../services/arbitrage.service';
 import ReferralService from '../services/referral.service';
@@ -530,12 +531,16 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
     }
 
     // Update authentication
-    const isEmailVerified = await authService.isEmailVerified(auth.email || "", auth.verifications)
+    // A new address is not verified yet: the status follows the address the account will have
+    const emailChanged = String(auth.email ?? '') !== String(user.email ?? '')
+    const isEmailVerified = emailChanged ? false : await authService.isEmailVerified(auth.email || "", auth.verifications)
     const needsVerification = isEmailVerified ? false : "email";
     const authId = new mongoose.Types.ObjectId(auth.id as string);
     const subscriptionService = new SubscriptionService()
     const activeSubscriptions = await subscriptionService.getActiveSubscription({authId, status:1})
-    const status = {needsVerification, activeSubscriptions:activeSubscriptions} 
+    const accountAfter = emailChanged ? { role: auth.role, email: user.email, verifications: [], verifyEmailBy: (auth as any).verifyEmailBy } : auth
+    const verifyBy = verifyEmailBy(accountAfter, activeSubscriptions.length > 0)?.toISOString() ?? null
+    const status = {needsVerification, activeSubscriptions:activeSubscriptions, verifyBy} 
 
     const authUser = {id: auth._id as string, email: user.email as string, role: auth.role, username: user.username, sec: auth.password as string, status }
     const accessToken = generateAccessToken(authUser);

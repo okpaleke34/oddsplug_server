@@ -12,6 +12,8 @@ export interface IAuthentication extends Document {
   isOAuth?: boolean;
   JWT?: string;
   sessionsEndedAt?: Date; // tokens issued before this second no longer work
+  verifyEmailBy?: Date; // after this the app is locked until the email is verified (missing: the general deadline for older accounts)
+  welcomeEmailPending?: boolean; // the welcome email goes out once the email is verified
   devices?: IDevice[];
   telegramChatId?: string;
   verificationsArchive?: IVerification[];
@@ -67,6 +69,8 @@ const authenticationSchema: Schema = new Schema({
   isOAuth: { type: Boolean, required: false, default:false, comment: "if user is authenticated via third party OAuth"},
   JWT: { type: String, required: false, comment: "JWT token stored in the browser, this makes it one device login at a time."},
   sessionsEndedAt: { type: Date, required: false, comment: "Access and refresh tokens issued before this (whole second) are refused, e.g. after Google took over an unverified account"},
+  verifyEmailBy: { type: Date, required: false, comment: "Password sign ups: the app is locked from this time until the email is verified (set to the sign up time). Missing on older accounts, which get the general deadline (EMAIL_VERIFICATION_START + 7 days)"},
+  welcomeEmailPending: { type: Boolean, required: false, comment: "true: the welcome email is sent when the email gets verified (password sign ups)"},
   referral: { type: Object, required: false, default:null, 
       comment:  "Referral info: {myReferralCode, affiliateUsed, referralSource}. " +
         "myReferralCode = unique code generated for user or affiliate to refer others. " +

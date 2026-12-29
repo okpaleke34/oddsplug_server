@@ -16,6 +16,8 @@ import SubscriptionService from '../services/subscription.service';
 import { ADMIN_ROOM, getSocketIO } from '../utils/socket';
 import { publishEmailJobs, splitPerRecipient } from '../consumers/progress.consumer';
 import EmailUnsubscribeService, { normalizeEmail, unsubscribeLinks } from '../services/email-unsubscribe.service';
+import { getCatalog } from '../services/catalog.service';
+import EmailAudienceService, { cleanAudienceFilter } from '../services/email-audience.service';
 import BroadcastService from '../services/broadcast.service';
 import BroadcastRecipientService from '../services/broadcast-recipient.service';
 
@@ -756,55 +758,169 @@ export const getEmailUnsubscribes = async(req: Request, res: Response)=>{
 // The addresses Amazon SES sends from (see the mail worker's SES_FROM_* settings)
 const TRANSACTIONAL_FROM = 'no-reply@mail.oddsplug.com'
 const BROADCAST_FROM = 'updates@news.oddsplug.com'
+const MAX_LISTED_RECIPIENTS = 5000 // addresses typed or pasted on the admin page in one send
+const PUBLISH_CHUNK = 500          // jobs put on the queue per RabbitMQ round trip
+const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]{2,}$/
 
+/** Typed or pasted recipients: valid addresses only, each address once (the first name given wins). */
+function cleanListedRecipients(list: any): { recipients: any[]; invalid: number; duplicates: number } {
+  const seen = new Set<string>()
+  const recipients: any[] = []
+  let invalid = 0
+  let duplicates = 0
+  for (const r of Array.isArray(list) ? list : []) {
+    const email = String(r?.email ?? '').trim()
+    if (!EMAIL_RE.test(email)) { invalid++; continue }
+    const key = normalizeEmail(email)
+    if (seen.has(key)) { duplicates++; continue }
+    seen.add(key)
+    const recipient: any = { email, name: String(r?.name ?? '').trim().slice(0, 100) }
+    if (r?.authId && mongoose.isValidObjectId(r.authId)) recipient.authId = String(r.authId)
+    recipients.push(recipient)
+  }
+  return { recipients, invalid, duplicates }
+}
+
+async function publishInChunks(queue: 'broadcast' | 'transactional', jobs: any[]) {
+  for (let i = 0; i < jobs.length; i += PUBLISH_CHUNK) {
+    await publishEmailJobs(queue, jobs.slice(i, i + PUBLISH_CHUNK))
+  }
+}
+
+// What the targeting filters can choose from: countries and sign-up sources with their user counts, and the regions
+export const getEmailAudienceOptions = async (req: Request, res: Response) => {
+  try {
+    const authService = new AuthService()
+    const [countries, sources, catalog] = await Promise.all([
+      authService.countryCounts('user'),
+      authService.sourceCounts('user'),
+      getCatalog(),
+    ])
+    res.json({
+      status: true,
+      data: {
+        countries,
+        sources: sources.sources,
+        regions: (catalog.regions ?? []).map((r: any) => ({ code: r.code, name: r.name })),
+      },
+    })
+  } catch (err) {
+    logger.error(`Error in fetching the email audience options: ${err}`)
+    res.status(500).send({ status: false, message: `Error in fetching the email audience options: ${err}` })
+  }
+}
+
+// How many users a filter finds, and how many a broadcast would skip (unsubscribed, bounced, complained)
+export const countEmailAudience = async (req: Request, res: Response) => {
+  try {
+    const data = await new EmailAudienceService().count(req.body?.filter)
+    res.json({ status: true, data })
+  } catch (err) {
+    logger.error(`Error in counting the email audience: ${err}`)
+    res.status(500).send({ status: false, message: `Error in counting the email audience: ${err}` })
+  }
+}
+
+// The email as it will look, sent only to the signed-in admin
+export const sendTestEmail = async (req: Request, res: Response) => {
+  try {
+    const { subject, body, type, title } = req.body
+    const email = String(req.auth?.email ?? '')
+    if (!subject || !body) return res.status(400).json({ status: false, message: 'Write the subject and the body first' })
+    if (!EMAIL_RE.test(email)) return res.status(400).json({ status: false, message: 'Your account has no email address' })
+    const isBroadcast = Number(type) === 2
+    const recipient: any = { email, name: String(req.auth?.username ?? ''), authId: String(req.auth?._id ?? '') }
+    // A broadcast test shows the real unsubscribe link (using it unsubscribes your own address)
+    if (isBroadcast) Object.assign(recipient, unsubscribeLinks(email))
+    const jobs = splitPerRecipient({
+      batchId: 'test-email',
+      from: isBroadcast ? BROADCAST_FROM : TRANSACTIONAL_FROM,
+      subject: `[Test] ${subject}`,
+      title: title || subject,
+      body,
+      provider: 2,
+      type: isBroadcast ? 2 : 1,
+      timestamp: new Date().toISOString(),
+    }, [recipient])
+    await publishEmailJobs(isBroadcast ? 'broadcast' : 'transactional', jobs)
+    res.json({ status: true, message: `Test email queued for ${email}` })
+  } catch (err) {
+    logger.error(`Error in sending a test email: ${err}`)
+    res.status(500).send({ status: false, message: `Error in sending the test email: ${err}` })
+  }
+}
+
+/**
+ * Send an email to listed recipients, or to a group of users found by targeting filters (`audience`).
+ * A group send is always a broadcast: it skips unsubscribed addresses and carries the unsubscribe link.
+ */
 export const queueEmailBatch = async (req: Request, res: Response) => {
   try {
-    const { subject, body, medium, type, recipients, title } = req.body;
-    // The mail worker picks the sender: Amazon SES from these addresses, Namecheap only as a fallback for
-    // transactional emails. Saved on the broadcast so the history shows where it came from.
-    const from = Number(type) === 2 ? BROADCAST_FROM : TRANSACTIONAL_FROM
-    const provider = 2 // AWS SES
-    logger.info(`Queueing email batch "${subject}" (type ${type}) for ${recipients?.length ?? 0} recipient(s)`);
-    if (!recipients?.length) {
-      return res.status(400).json({status:false,message:'No recipients provided' });
-    }
-    if(subject == ""){
+    const { subject, body, medium, title, audience } = req.body;
+    const byFilter = audience !== undefined && audience !== null
+    const type = byFilter ? 2 : Number(req.body.type)
+    if(!subject || String(subject).trim() == ""){
       return res.status(400).json({status:false,message:'No subject provided' });
     }
-    if(body == ""){
+    if(!body || String(body).trim() == ""){
       return res.status(400).json({status:false,message:'No body provided' });
     }
-    if(![1, 2].includes(Number(type))){
+    if(![1, 2].includes(type)){
       return res.status(400).json({status:false,message:'No type provided' });
     }
+    const isBroadcast = type === 2
+    // The mail worker picks the sender: Amazon SES from these addresses, Namecheap only as a fallback for
+    // transactional emails. Saved on the broadcast so the history shows where it came from.
+    const from = isBroadcast ? BROADCAST_FROM : TRANSACTIONAL_FROM
+    const provider = 2 // AWS SES
 
-    const batchId = crypto.randomUUID();
-
-    // Broadcasts (type 2) skip addresses that unsubscribed; transactional emails (type 1) go to everyone
-    const isBroadcast = Number(type) === 2
-    let sendTo: any[] = recipients
+    // 1. Who gets it
+    let sendTo: any[] = []
     let skipped = 0
-    if (isBroadcast) {
-      const unsubscribed = await new EmailUnsubscribeService().unsubscribedAmong(recipients.map((r: any) => r?.email))
-      sendTo = recipients.filter((r: any) => !unsubscribed.has(normalizeEmail(r?.email)))
-      skipped = recipients.length - sendTo.length
-      if (!sendTo.length) {
-        return res.status(400).json({ status: false, message: `All ${skipped} recipient(s) unsubscribed from broadcast emails: nothing to send` });
+    let invalid = 0
+    let duplicates = 0
+    let audienceRecord: any
+    if (byFilter) {
+      const filter = cleanAudienceFilter(audience?.filter ?? audience)
+      const counts = await new EmailAudienceService().count(filter)
+      sendTo = await new EmailAudienceService().recipients(filter)
+      skipped = counts.unsubscribed
+      audienceRecord = { mode: 'filter', filter, count: sendTo.length }
+    } else {
+      const listed = cleanListedRecipients(req.body.recipients)
+      if (listed.recipients.length > MAX_LISTED_RECIPIENTS) {
+        return res.status(400).json({ status: false, message: `At most ${MAX_LISTED_RECIPIENTS} listed recipients per send: use a group (targeting filters) for more` })
       }
+      ;({ invalid, duplicates } = listed)
+      sendTo = listed.recipients
+      // Broadcasts (type 2) skip addresses that unsubscribed; transactional emails (type 1) go to everyone
+      if (isBroadcast && sendTo.length) {
+        const unsubscribed = await new EmailUnsubscribeService().unsubscribedAmong(sendTo.map((r: any) => r.email))
+        const kept = sendTo.filter((r: any) => !unsubscribed.has(normalizeEmail(r.email)))
+        skipped = sendTo.length - kept.length
+        sendTo = kept
+      }
+      audienceRecord = { mode: 'list', count: sendTo.length }
     }
+    if (!sendTo.length) {
+      return res.status(400).json({
+        status: false,
+        message: skipped ? `All ${skipped} recipient(s) unsubscribed from broadcast emails: nothing to send` : 'No recipients to send to',
+      });
+    }
+    logger.info(`Queueing email "${subject}" (type ${type}, ${audienceRecord.mode}) for ${sendTo.length} recipient(s), ${skipped} skipped`);
 
-    // 1. Save to DB 
-    const authId = req.auth?._id
-    const dispatcher = new mongoose.Types.ObjectId(authId)
-    const broadcastService = new BroadcastService()
-    const createBroadcast = await broadcastService.createBroadcast({ subject, body, medium, from, provider, type, dispatcher })
+    // 2. Save the broadcast
+    const batchId = crypto.randomUUID();
+    const dispatcher = new mongoose.Types.ObjectId(req.auth?._id)
+    const createBroadcast = await new BroadcastService().createBroadcast({ subject, body, medium: medium || 1, from, provider, type, dispatcher, audience: audienceRecord } as any)
 
     // Each broadcast recipient gets their own unsubscribe links (the email footer and the mail app's button)
     if (isBroadcast) {
       sendTo = sendTo.map((r: any) => ({ ...r, ...unsubscribeLinks(r.email, String(createBroadcast.id)) }))
     }
 
-    // 2. One job per recipient, on the queue of its kind (account emails are always sent first)
+    // 3. One job per recipient, on the queue of its kind (account emails are always sent first)
     const jobs = splitPerRecipient({
       batchId,
       from,
@@ -812,24 +928,27 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
       title:title || "New Mail",
       body,
       provider,
-      type: Number(type),
+      type,
       broadcastId:createBroadcast.id,
       timestamp: new Date().toISOString(),
     }, sendTo);
-    await publishEmailJobs(isBroadcast ? 'broadcast' : 'transactional', jobs);
+    await publishInChunks(isBroadcast ? 'broadcast' : 'transactional', jobs);
 
-    // 3. Tell frontend: job queued, you can now listen for updates
+    // 4. Tell the page: queued, live updates follow (by batchId)
+    const notes = [
+      skipped ? `${skipped} unsubscribed skipped` : '',
+      duplicates ? `${duplicates} duplicate(s) removed` : '',
+      invalid ? `${invalid} invalid address(es) left out` : '',
+    ].filter(Boolean)
     res.json({
       status: true,
-      message: skipped
-        ? `Email batch queued for processing (${skipped} unsubscribed recipient(s) skipped)`
-        : 'Email batch queued for processing',
-      data:batchId,
+      message: `Email queued for ${sendTo.length} recipient(s)${notes.length ? ` (${notes.join(', ')})` : ''}`,
+      data: { batchId, total: sendTo.length, skipped, duplicates, invalid },
     });
 
   } catch (err) {
-    console.error('Queue email error:', err);
-    res.status(500).json({ error: 'Failed to queue emails' });
+    logger.error(`Queue email error: ${err}`);
+    res.status(500).json({ status: false, message: 'Failed to queue emails' });
   }
 };
 

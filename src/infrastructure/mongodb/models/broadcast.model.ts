@@ -10,6 +10,7 @@ export interface IBroadcast extends Document {
     provider: number;
     type: number;
     dispatcher: mongoose.Types.ObjectId;
+    audience?: { mode: 'list' | 'filter'; filter?: object; count: number };
 }
 
 const broadcastSchema: Schema = new Schema({
@@ -20,6 +21,7 @@ const broadcastSchema: Schema = new Schema({
     provider: { type: Number, required: true, enum:[1,2,3], comment:"1:WEB MAIL, 2:AWS SES, 3:BREVO"},
     type: { type: Number, required: true, enum:[1,2], comment:"1:Transactional, 2:Broadcast"},
     dispatcher: { type: mongoose.Types.ObjectId, ref: 'Authentication', required: true, comment:"The admin that sent it"},
+    audience: { type: Object, comment:"Who it went to: { mode: 'list' (typed/pasted addresses) or 'filter' (targeting filters), filter, count }"},
 },
 { timestamps: true }
 );

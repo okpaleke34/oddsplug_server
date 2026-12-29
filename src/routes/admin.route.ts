@@ -35,6 +35,9 @@ router.get("/broadcast/email-statistics",admin.getEmailStatistics);
 router.get("/email-contacts",admin.getEmailContacts);
 router.post("/broadcast/send-emails",admin.queueEmailBatch); 
 router.get("/broadcast/email-unsubscribes",admin.getEmailUnsubscribes);
+router.get("/broadcast/audience-options",admin.getEmailAudienceOptions);
+router.post("/broadcast/audience-count",admin.countEmailAudience);
+router.post("/broadcast/send-test",admin.sendTestEmail);
 
 router.get("/users-page-info",admin.UsersPageInfo);
 router.get("/administrators",admin.AdministratorsList);

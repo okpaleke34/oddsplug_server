@@ -7,10 +7,10 @@ import { IResponse, IUserDTO } from '../types/global';
 
 
 // Latest device of an account (`devices` is a list; older accounts may hold a single object)
-const LAST_DEVICE = { $cond: [{ $isArray: '$devices' }, { $arrayElemAt: ['$devices', -1] }, '$devices'] };
+export const LAST_DEVICE = { $cond: [{ $isArray: '$devices' }, { $arrayElemAt: ['$devices', -1] }, '$devices'] };
 
 // Country of an account: the text after the last comma of its latest device location ("Lagos, Nigeria")
-const COUNTRY = {
+export const COUNTRY = {
   $let: {
     vars: {
       loc: { $cond: [{ $eq: [{ $type: '$_last.location' }, 'string'] }, { $trim: { input: '$_last.location' } }, ''] },

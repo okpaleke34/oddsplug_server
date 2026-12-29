@@ -27,6 +27,7 @@
     "test": "jest --config jest.config.js",
     "test:watch": "jest --watch",
     "payment-indexes": "node ./build/scripts/payment-indexes.js",
+    "email-indexes": "node ./build/scripts/email-indexes.js",
     "paystack-audit": "node ./build/scripts/paystack-audit.js",
     "release": "standard-version"
   },

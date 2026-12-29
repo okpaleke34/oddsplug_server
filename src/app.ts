@@ -23,7 +23,7 @@ import { startStaleArbitrageJob } from './services/arbitrage-expiry.service';
 import { startPaymentCheckJob } from './services/payment.service';
 import { paystackWebhook } from './controllers/payment.controller';
 import { paystackReady } from './services/paystack.service';
-import { startEmailProgressListener, startGlobalNotificationListener } from './consumers/progress.consumer';
+import { startEmailListeners } from './consumers/progress.consumer';
 import http from 'http';
 import 'dotenv/config';
 import ArbitrageService from './services/arbitrage.service';
@@ -218,13 +218,6 @@ server.listen(port,()=>{
 
 // ─── Start listening for RabbitMQ progress messages ──────────
 // This should run AFTER the server (and socket) is listening
-startEmailProgressListener().catch((err) => {
-  console.error('Failed to start RabbitMQ email progress listener:', err);
-  // Optional: process.exit(1);  // if you want to crash on failure
-});
-
-startGlobalNotificationListener().catch((err) => {
-  console.error('Failed to start RabbitMQ global notification listener:', err);
-  // Optional: process.exit(1);  // if you want to crash on failure
-});
+// Each listener reconnects on its own if RabbitMQ is down or the connection drops
+startEmailListeners();
 export default app;

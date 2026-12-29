@@ -14,7 +14,7 @@ import ActivityService from '../services/activity.service';
 import SupportService from '../services/support.service';
 import SubscriptionService from '../services/subscription.service';
 import { ADMIN_ROOM, getSocketIO } from '../utils/socket';
-import { publishToQueue } from '../consumers/progress.consumer';
+import { publishEmailJobs, splitPerRecipient } from '../consumers/progress.consumer';
 import EmailUnsubscribeService, { normalizeEmail, unsubscribeLinks } from '../services/email-unsubscribe.service';
 import BroadcastService from '../services/broadcast.service';
 import BroadcastRecipientService from '../services/broadcast-recipient.service';
@@ -778,8 +778,8 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
       sendTo = sendTo.map((r: any) => ({ ...r, ...unsubscribeLinks(r.email, String(createBroadcast.id)) }))
     }
 
-    // 2. Publish to RabbitMQ (your producer logic)
-    const job = {
+    // 2. One job per recipient, on the queue of its kind (account emails are always sent first)
+    const jobs = splitPerRecipient({
       batchId,
       from,
       subject,
@@ -788,14 +788,9 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
       provider,
       type: Number(type),
       broadcastId:createBroadcast.id,
-      recipients: sendTo,
-      total: sendTo.length,
       timestamp: new Date().toISOString(),
-    };
-    // console.log(job)
-
-    // Publishing to the rabbitMQ Queue
-    await publishToQueue('email_jobs', job);
+    }, sendTo);
+    await publishEmailJobs(isBroadcast ? 'broadcast' : 'transactional', jobs);
 
     // 3. Tell frontend: job queued, you can now listen for updates
     res.json({
@@ -812,21 +807,26 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
   }
 };
 
-// ─── Called by Python worker via RabbitMQ progress messages ────
-// This would normally live in a separate file: src/consumers/progress.consumer.ts
-export async function handleEmailProgressMessage(msg: any) {
-  const io = getSocketIO();
-  const { batchId, email, name, authId, status, timestamp, broadcastId } = msg;
+// ─── Progress messages from the Python mail worker (see consumers/progress.consumer.ts) ────
+
+/** Save one delivery. Runs on only one API instance per message, so each email gets one row. */
+export async function storeEmailProgress(msg: any) {
+  const { email, authId, status, broadcastId, messageId } = msg;
   const createValues: any = { broadcastId, contact: email, status } ;
   if(authId){
     createValues.authId = authId
   }
-  const broadcastRecipientService = new BroadcastRecipientService()
-  await broadcastRecipientService.createBroadcastRecipient(createValues)
+  if(messageId){
+    createValues.messageId = String(messageId) // the provider's id (SES), used to match bounce and complaint reports
+  }
+  await new BroadcastRecipientService().createBroadcastRecipient(createValues)
+}
 
-  // console.log("Dispatching this to web: ",msg)
+/** Show one delivery live on the admin page. Runs on every API instance. */
+export function notifyEmailProgress(msg: any) {
+  const { batchId, email, name, status, timestamp } = msg;
   // Only to signed-in admins: this holds the recipient's email and name
-  io.to(ADMIN_ROOM).emit("email_update", {
+  getSocketIO().to(ADMIN_ROOM).emit("email_update", {
     batchId, 
     email,
     name,

@@ -49,6 +49,9 @@ const config = {
     telegramAlertBot: process.env.TELEGRAM_ODDSPLUGALERT_BOT_TOKEN || "",
     telegramCEOChatID: process.env.TELEGRAM_CEO_CHAT_ID || "",
     rabbitMQURL: process.env.RABBITMQ_URL || "",
+    // The SNS topic that carries SES bounce and complaint reports to POST /v1/email/ses-events.
+    // Only messages from this topic are accepted. Not a secret.
+    sesEventsTopicArn: process.env.SES_EVENTS_TOPIC_ARN || "arn:aws:sns:eu-north-1:018429907169:ses-events",
     mongoWebURL: process.env.MONGO_URI || "",
     mongoEngineURL: process.env.MONGO_ENGINE_URI || "",
     // Paystack, server only (never NEXT_PUBLIC_). Without it payments/start refuses before anyone pays.

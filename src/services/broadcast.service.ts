@@ -45,8 +45,9 @@ export default class BroadcastService {
           provider: "$provider",
           type: "$type",
           // createdAt: "$createdAt",           // not needed anymore
-          isDelivered:     { $in: ["$recipients.status", [1, 2]] },
-          isFailed:        { $eq:  ["$recipients.status", 0] },
+          // 4 (complained) was delivered, then marked as spam; 3 (bounced) never arrived
+          isDelivered:     { $in: ["$recipients.status", [1, 2, 4]] },
+          isFailed:        { $in: ["$recipients.status", [0, 3]] },
           isToday: {
             $gte: ["$recipients.createdAt", { $dateTrunc: { date: "$$NOW", unit: "day" } }]
           },

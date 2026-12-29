@@ -42,7 +42,7 @@ export default class EmailUnsubscribeService {
     return new Set(rows.map((r) => r.email));
   }
 
-  public async unsubscribe(email: string, source: 'link' | 'one-click', broadcastId?: unknown): Promise<void> {
+  public async unsubscribe(email: string, source: 'link' | 'one-click' | 'bounce' | 'complaint', broadcastId?: unknown): Promise<void> {
     const values: any = { source };
     if (typeof broadcastId === 'string' && mongoose.isValidObjectId(broadcastId)) {
       values.broadcastId = new mongoose.Types.ObjectId(broadcastId);

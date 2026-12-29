@@ -8,6 +8,7 @@ export interface IBroadcastRecipient extends Document {
     contact: string;
     extra: object;
     status: number;
+    messageId?: string;
 }
 
 const broadcastRecipientSchema: Schema = new Schema({
@@ -15,7 +16,8 @@ const broadcastRecipientSchema: Schema = new Schema({
     broadcastId: { type: mongoose.Types.ObjectId, ref: 'Broadcast'},
     contact: { type: String, required: true, comment:"email address, mobile number, telegram id"},
     extra: { type: Object, comment:"Additional stuff"},
-    status: { type: Number, required: true, enum:[0,1,2], comment:"0:Failed, 1:Delivered, 2:Delivered on Retry"},
+    status: { type: Number, required: true, enum:[0,1,2,3,4], comment:"0:Failed, 1:Delivered, 2:Delivered on Retry, 3:Bounced, 4:Complained (marked as spam)"},
+    messageId: { type: String, comment:"The provider's message id (SES), to match bounce and complaint reports"},
 },
 { timestamps: true }
 );

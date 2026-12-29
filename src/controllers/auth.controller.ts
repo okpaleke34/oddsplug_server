@@ -21,7 +21,7 @@ import { IAuthentication } from '../infrastructure/mongodb/models/authentication
 import UserSettingService from '../services/user-setting.service';
 import mongoose from 'mongoose';
 import config from '../utils/config';
-import { publishToQueue } from "../consumers/progress.consumer";
+import { publishEmailJobs } from "../consumers/progress.consumer";
 import BroadcastService from "../services/broadcast.service";
 import { getSocketIO } from "../utils/socket";
 import BroadcastRecipientService from "../services/broadcast-recipient.service";
@@ -247,7 +247,7 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
         };
 
         // Publishing to the rabbitMQ Queue
-        await publishToQueue('email_jobs', job);
+        await publishEmailJobs('transactional', [job]);
       }
     })
 
@@ -582,7 +582,7 @@ const resetPasswordFunction = async (auth: IAuthentication, res: Response) => {
         };
     
         // Publishing to the rabbitMQ Queue
-        await publishToQueue('email_jobs', job);
+        await publishEmailJobs('transactional', [job]);
       }
       res.json({status:true,message:'New password has been sent to your email address successfully'})
     }
@@ -818,7 +818,7 @@ export const sendVerificationMessage = async (req: AuthRequest, res: Response) =
         };
 
         // Publishing to the rabbitMQ Queue
-        await publishToQueue('email_jobs', job);
+        await publishEmailJobs('transactional', [job]);
       }
       catch(error:any) {
         logger.error(`Verification email for ${email} was not queued: ${error?.message ?? error}`)
@@ -974,20 +974,21 @@ export const subscribe2Notification = async (req: AuthRequest, res: Response)=>{
 
 
 
-// ─── Called by Python worker via RabbitMQ progress messages ────
-// This would normally live in a separate file: src/consumers/progress.consumer.ts
-export async function handleVerificationEmailMessage(msg: any) {
-  const io = getSocketIO();
-  
-  const { email, authId, status, timestamp, broadcastId, batchId } = msg;
+// ─── Progress messages of account emails from the Python mail worker (see consumers/progress.consumer.ts) ────
+
+/** Save the delivery of an account email. Runs on only one API instance per message. */
+export async function storeVerificationEmail(msg: any) {
+  const { email, authId, status, broadcastId, batchId, messageId } = msg;
   const createValues: any = { broadcastId, contact: email, status } ;
   if(authId){
     createValues.authId = authId
   }
-  // These run from a message handler: an error here must be logged, never left unhandled
+  if(messageId){
+    createValues.messageId = String(messageId) // the provider's id (SES), used to match bounce and complaint reports
+  }
+  // An error here must be logged, never left unhandled
   try {
-    const broadcastRecipientService = new BroadcastRecipientService()
-    await broadcastRecipientService.createBroadcastRecipient(createValues)
+    await new BroadcastRecipientService().createBroadcastRecipient(createValues)
   } catch (error) {
     logger.error(`Could not save the delivery of ${email}: ${error}`)
   }
@@ -999,6 +1000,11 @@ export async function handleVerificationEmailMessage(msg: any) {
       logger.error(`Could not record the verification email delivery of ${email}: ${error}`)
     }
   }
+}
+
+/** Tell the user (live) whether their account email was sent. Runs on every API instance. */
+export function notifyVerificationEmail(msg: any) {
+  const { email, authId, status, timestamp } = msg;
   let message = `Email delivered successfully to ${email}`
   if(status == 0){
     message = `Failed to deliver email to ${email}, please ensure the email is valid and try again. Contact our support team if problem persist`
@@ -1006,6 +1012,6 @@ export async function handleVerificationEmailMessage(msg: any) {
   const alertType = status?"success":"error"
   // Only to that user's own room (not to every connected browser: the message has their email address)
   if(authId){
-    io.to(`auth:${authId}`).emit("global_notification", {status, message, timestamp, alertType, email, authId });
+    getSocketIO().to(`auth:${authId}`).emit("global_notification", {status, message, timestamp, alertType, email, authId });
   }
 }

@@ -18,6 +18,9 @@ router.get("/bookmaker-translated-market/:bookmaker/:sport",admin.bookmakerTrans
 router.get("/matched-market/:bookmaker/:sport",admin.bookmakerMatchedMarket);
 router.post("/save-matched-markets-state",admin.saveMatchedMarketsState);
 router.get("/verify-arbitrage/:arbId",admin.verifyArbitrage);
+router.get("/verify-middle/:middleId",admin.verifyMiddle);
+router.get("/hide-middle/:middleId",admin.hideMiddle);
+router.get("/get-middle/:middleId",admin.getMiddle);
 router.get("/exclusion-rule-list",admin.exclusionRulesList);
 router.post("/add-exclusion-rule",admin.addExclusionRule);
 router.post("/run-exclusion-rule",admin.runExclusionRule);

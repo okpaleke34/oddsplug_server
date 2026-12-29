@@ -8,5 +8,7 @@ const router = Router();
 
 router.post("/fetch-arbitrages",bet.fetchArbitrages);
 router.post("/fetch-arbitrages-by-ids",bet.fetchArbitragesByIds);
+router.post("/fetch-middles",bet.fetchMiddles);
+router.post("/fetch-middles-by-ids",bet.fetchMiddlesByIds);
 
 export default router;

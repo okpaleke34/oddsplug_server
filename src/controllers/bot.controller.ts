@@ -11,6 +11,7 @@ import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
 import { playerText, offeredOdds } from "../utils/player";
+import { saveMiddleBatch } from '../services/middle.service';
 const tgEscape = (text: unknown) => String(text ?? "").replace(/([_*`\[])/g, "\\$1"); // Telegram Markdown
 import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
 import { sendPersonalTelegramAlerts } from '../services/telegram-alerts.service';
@@ -514,6 +515,49 @@ export const postArbitrages = async (req: Request, res: Response) => {
     } catch (err) {
         logger.error(`Error Posting Arbitrages batch: ${err}`)
         res.status(500).send({ status: false, message: `Error Posting Arbitrages batch: ${err}` })
+    }
+}
+
+// =============================================================================================
+// Middles from the engine
+//
+//   POST /v1/bot/post-middles   (same bot login and format as post-arbitrages: form field "data", a JSON string)
+//   { matchId, sport, gameType, scanId, comparedBookmakers: [...], middles: [ ... ] }
+//
+// The list is COMPLETE for that match (an empty list is valid). Active middles of the match that are not in it
+// expire, but only when every bookmaker of the middle is in comparedBookmakers.
+// Only middleType "positive" and "negative" are accepted: any other middle is rejected with its reason in
+// "errors", and the rest of the request is still saved. Exclusion rules and sport switches are those of
+// arbitrages. No Telegram or push.
+// =============================================================================================
+export const postMiddles = async (req: Request, res: Response) => {
+    try {
+        let batch: any
+        try { batch = typeof req.body?.data === "string" ? JSON.parse(req.body.data) : req.body?.data } catch { batch = null }
+        if (!batch || typeof batch !== "object") {
+            res.status(400).send({ status: false, message: "data must be a JSON string" })
+            return
+        }
+        const { matchId, sport, gameType } = batch
+        // A missing list must not be read as an empty one: that would expire the whole match
+        if (!matchId || !sport || !gameType || !Array.isArray(batch.middles)) {
+            res.status(400).send({ status: false, message: "matchId, sport, gameType and middles (array) are required" })
+            return
+        }
+        if (!Array.isArray(batch.comparedBookmakers) || batch.comparedBookmakers.length === 0) {
+            noteMissingComparedBookmakers(sport)
+        }
+        const rules = (await new ExclusionRuleService().getExclusionRule({ status: 1 })).map((r) => r.rule)
+        const definitions = await marketDefinitionsFor(sport)
+        const codes = batch.middles.flatMap((m: any) => (Array.isArray(m?.bookmakers) ? m.bookmakers.map((b: any) => b?.marketCode) : []))
+        noteMarketCodes(sport, codes, definitions) // both bets' codes: they differ
+        const sportOn = await isSportOn(sport)
+        const result = await saveMiddleBatch(batch, res.locals.socket_io, rules, sportOn)
+        if (result.rejected) logger.warn(`postMiddles: ${result.rejected} middle(s) of ${matchId} rejected: ${result.errors.map((e) => e.error).slice(0, 3).join("; ")}`)
+        res.send({ status: true, message: "Middles processed", ...result })
+    } catch (err: any) {
+        logger.error(`Error Posting Middles: ${err?.message ?? err}`)
+        res.status(500).send({ status: false, message: `Error Posting Middles: ${err?.message ?? err}` })
     }
 }
 

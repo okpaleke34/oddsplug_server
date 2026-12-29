@@ -14,6 +14,7 @@ router.post("/send-telegram-message",bot.sendTelegramMessage);
 // router.post("/fetch-bot-arbitrages",bot.fetchBotArbitrages);
 router.post("/post-arbitrage",bot.postArbitrage);
 router.post("/post-arbitrages",bot.postArbitrages);
+router.post("/post-middles",bot.postMiddles);
 // router.post("/update-arbitrage",bot.updateArbitrage);
 router.post("/remove-arbitrages",bot.removeArbitrage);
 

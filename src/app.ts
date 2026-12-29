@@ -1,3 +1,4 @@
+import compression from 'compression';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -20,6 +21,7 @@ import emailRoutes from './routes/email.route';
 // import { Server as SocketIOServer} from 'socket.io';
 import { initSocket } from './utils/socket';
 import { startStaleArbitrageJob } from './services/arbitrage-expiry.service';
+import { startStaleMiddleJob } from './services/middle.service';
 import { startPaymentCheckJob } from './services/payment.service';
 import { paystackWebhook } from './controllers/payment.controller';
 import { paystackReady } from './services/paystack.service';
@@ -36,9 +38,13 @@ import logger from './utils/logger';
 const port = process.env.PORT || 3400
 const app = express()
 const server = http.createServer(app);
+// Gzip the responses (only to browsers that ask, and only above 1 kB): the arbitrage list is about 1 MB of
+// JSON and about 10 times smaller compressed. Requests and the socket connection are not affected.
+app.use(compression({ threshold: 1024 }));
 const CORS_ORIGIN = "*";
 // A batch of arbitrages is larger than the default 100kb limit. Must come before the general parsers.
 app.use('/v1/bot/post-arbitrages', bodyParser.urlencoded({extended:true, limit:'5mb'}), bodyParser.json({limit:'5mb'}));
+app.use('/v1/bot/post-middles', bodyParser.urlencoded({extended:true, limit:'5mb'}), bodyParser.json({limit:'5mb'}));
 // Paystack signs the exact bytes it sends: read them raw, before any JSON parser touches the body
 app.post('/v1/payments/paystack/webhook', express.raw({ type: '*/*', limit: '100kb' }), paystackWebhook);
 app.use(express.json());
@@ -210,6 +216,7 @@ server.listen(port,()=>{
   console.log(`listening to port ${port}`);
   // Expire arbitrages no scan has touched for a while (ARB_STALE_PREMATCH_MINUTES / ARB_STALE_LIVE_MINUTES)
   startStaleArbitrageJob(io);
+  startStaleMiddleJob(io); // the same limits, for middles
   paystackReady(); // logs once if PAYSTACK_SECRET_KEY is missing
   startPaymentCheckJob();
 })

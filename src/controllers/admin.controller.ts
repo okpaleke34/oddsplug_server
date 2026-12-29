@@ -20,6 +20,8 @@ import { getCatalog } from '../services/catalog.service';
 import EmailAudienceService, { cleanAudienceFilter } from '../services/email-audience.service';
 import BroadcastService from '../services/broadcast.service';
 import BroadcastRecipientService from '../services/broadcast-recipient.service';
+import MiddleModel from '../infrastructure/mongodb/models/middle.model';
+import { applyExclusionRulesToMiddles, expireAndAnnounceMiddles, findMiddlesWithHistory } from '../services/middle.service';
 
 
 const domain = "https://oddsplug.com"
@@ -247,6 +249,42 @@ export const verifyArbitrage = async (req: Request, res: Response)=>{
 }
 
 
+// ---- Middles: verify, hide (status 2: never shown or updated again) and look one up
+export const verifyMiddle = async (req: Request, res: Response) => {
+  try {
+    const result = await MiddleModel.updateOne({ middleId: req.params.middleId }, { $set: { verified: 1 } })
+    if (result.matchedCount) res.json({ status: true, message: "Middle verified successfully" })
+    else res.json({ status: false, message: "Middle not found" })
+  } catch (err) {
+    logger.error(`Error in verifyMiddle: ${err}`)
+    res.status(500).send({ status: false, message: `Error verifying middle: ${err}` })
+  }
+}
+
+export const hideMiddle = async (req: Request, res: Response) => {
+  try {
+    const found = await MiddleModel.findOne({ middleId: req.params.middleId }).select('_id middleId sport gameType status').lean<any>()
+    if (!found) return res.json({ status: false, message: "Middle not found" })
+    await MiddleModel.updateOne({ _id: found._id }, { $set: { status: 2 } })
+    // remove it from open pages (expireAndAnnounceMiddles only changes active ones: it is already 2 here)
+    await expireAndAnnounceMiddles(getSocketIO(), [found])
+    res.json({ status: true, message: "Middle hidden. Later scans will not show it again." })
+  } catch (err) {
+    logger.error(`Error in hideMiddle: ${err}`)
+    res.status(500).send({ status: false, message: `Error hiding middle: ${err}` })
+  }
+}
+
+export const getMiddle = async (req: Request, res: Response) => {
+  try {
+    const [middle] = await findMiddlesWithHistory({ middleId: req.params.middleId })
+    res.json({ status: !!middle, data: middle ?? null })
+  } catch (err) {
+    logger.error(`Error in getMiddle: ${err}`)
+    res.status(500).send({ status: false, message: `Error getting middle: ${err}` })
+  }
+}
+
 const applyExclusionRule = async (rules: any[]) => {
   const arbitrageService = new ArbitrageService();
   const activeArbitrages = await arbitrageService.getActiveArbitrages({status:1});
@@ -258,8 +296,12 @@ const applyExclusionRule = async (rules: any[]) => {
   const condition = { _id: { $in: rejectedArbitragesIds } }
   const newValueUpdate = { status: 2 }
   const updatedArbitragesCount = await arbitrageService.updateManyArbitrage(condition, newValueUpdate)
+  // The same rules hide middles ("arbId" = middleId, "marketCode" = either bet's code)
+  let updatedMiddlesCount = 0
+  try { updatedMiddlesCount = await applyExclusionRulesToMiddles(rules) }
+  catch (err) { logger.error(`applyExclusionRule: middles not checked: ${err}`) }
   if(updatedArbitragesCount || updatedArbitragesCount == 0){
-    return {status:true,message:"Exclusion applied successful",updatedArbitragesCount}
+    return {status:true,message:"Exclusion applied successful",updatedArbitragesCount,updatedMiddlesCount}
   }
   else{
     return {status:false,message:"Failed to apply exclusion rule"}
@@ -350,7 +392,7 @@ export const addExclusionRule = async (req: Request, res: Response)=>{
       // const exclusionRule = await exclusionRuleService.createExclusionRule({name:"New Rule",adminId,rule:newRule,status:1});
       const exclusionRule = await exclusionRuleService.createExclusionRule({name,adminId,rule,status});
       if(exclusionRule){
-        res.json({status:true,message:`Exclusion Rule Created, new rule was applied in ${applyResult.updatedArbitragesCount} arbitrages`})
+        res.json({status:true,message:`Exclusion Rule Created, new rule was applied in ${applyResult.updatedArbitragesCount} arbitrages and ${applyResult.updatedMiddlesCount ?? 0} middles`})
       }
       else{
         res.json({status:false,message:`Exclusion Rule Not Created but new rule was applied in ${applyResult.updatedArbitragesCount} arbitrages`})
@@ -374,7 +416,7 @@ export const runExclusionRule = async (req: Request, res: Response)=>{
     const rules = [rule]
     const applyResult = await applyExclusionRule(rules);
     if(applyResult.status){
-      res.json({status:true,message:`Exclusion Rule was applied in ${applyResult.updatedArbitragesCount} arbitrages`})
+      res.json({status:true,message:`Exclusion Rule was applied in ${applyResult.updatedArbitragesCount} arbitrages and ${applyResult.updatedMiddlesCount ?? 0} middles`})
     }
     else{
       res.json(applyResult)

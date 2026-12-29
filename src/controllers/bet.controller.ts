@@ -8,6 +8,7 @@ import mongoose from 'mongoose';
 import { currencyOfSettings, DEFAULT_CURRENCY } from '../utils/currency';
 import { accessFor, activePlansOf, applyAlternatives } from '../services/access.service';
 import UserSettingService from '../services/user-setting.service';
+import { anonymizeMiddles, applyMiddleAlternatives, findMiddles, formatMiddlesForWebView, sortMiddles } from '../services/middle.service';
 import { IUserSetting } from '../infrastructure/mongodb/models/user-setting.model';
 
 
@@ -131,6 +132,68 @@ export const fetchArbitragesByIds = async (req: Request, res: Response) => {
     const viewer = await getViewer(req);
     const activeArbitrages = await new ArbitrageService().getActiveArbitrages({ arbId: { $in: ids }, status: 1 });
     const data = await prepareForViewer(activeArbitrages, viewer);
+    res.status(200).json({ status: true, data, timezone: viewer.timezone, oddType: viewer.oddType });
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+
+// ---- Middles: the same viewer rules as arbitrages (sports that are on, the user's sports and bookmakers,
+// the 1XBet clone and group alternatives, hidden details for visitors). Sorted by expected value, unknown last.
+const prepareMiddlesForViewer = async (middles: any[], viewer: Viewer) => {
+  let ready: any[] = [];
+  const on = (await activeSports()).map((x) => x.name);
+  const bySport: Record<string, any[]> = groupBySport(middles.filter((m: any) => on.includes(m.sport)));
+  for (const sportName of Object.keys(bySport)) {
+    const definitions = await marketDefinitionsFor(sportName);
+    if (definitions) ready = [...ready, ...formatMiddlesForWebView(bySport[sportName], definitions, viewer.timezone)];
+    else logger.error(`Market definitions not found on ${sportName}`);
+  }
+  if (!viewer.isLoggedIn) return sortMiddles(anonymizeMiddles(ready));
+  const s: any = viewer.userSetting;
+  return sortMiddles(applyMiddleAlternatives(filterArbitragesByUserSettings(ready, {
+    bookmakers: viewer.allowed,
+    sports: on.filter((n) => !turnedOffSports(s).includes(n)),
+    clonedBookmakers: Array.isArray(s?.clonedBookmakers) ? s.clonedBookmakers : [],
+  }), viewer.aliases));
+};
+
+const MIDDLE_TYPE_FILTER = ['positive', 'negative'];
+
+// body: { sport, gameType, middleType?: "positive" | "negative", timezone }
+export const fetchMiddles = async (req: Request, res: Response) => {
+  try {
+    const viewer = await getViewer(req);
+    const { sport, gameType, middleType } = req.body ?? {};
+    const filter: any = { gameType, status: 1 };
+    if (MIDDLE_TYPE_FILTER.includes(middleType)) filter.middleType = middleType;
+    if (sport === "Others") {
+      await activeSports();
+      filter.sport = { $nin: tabSportNames() };
+    }
+    else if (sport && sport != "All") filter.sport = sport;
+    const data = await prepareMiddlesForViewer(await findMiddles(filter), viewer);
+    res.status(200).json({ status: true, data, timezone: viewer.timezone, oddType: viewer.oddType, currency: viewer.currency });
+  }
+  catch (error: any) {
+    logger.error(error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Live updates: the page gets middleIds over the socket ("middles:<sport>-<gametype>") and asks for them here.
+// Ids that are not returned are no longer active or not for this viewer.
+export const fetchMiddlesByIds = async (req: Request, res: Response) => {
+  try {
+    const ids = Array.isArray(req.body?.middleIds)
+      ? Array.from(new Set(req.body.middleIds.filter((id: unknown) => typeof id === "string" && id.length > 0 && id.length < 200))).slice(0, 200)
+      : [];
+    if (ids.length === 0) return res.status(200).json({ status: true, data: [] });
+    const viewer = await getViewer(req);
+    const data = await prepareMiddlesForViewer(await findMiddles({ middleId: { $in: ids }, status: 1 }), viewer);
     res.status(200).json({ status: true, data, timezone: viewer.timezone, oddType: viewer.oddType });
   }
   catch (error: any) {

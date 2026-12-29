@@ -191,6 +191,14 @@ export const saveBet = async (req: AuthRequest, res: Response) => {
     if(!betId){
       return res.json({status:false, message: "Bet ID is required"});
     }
+    if (betType === 'middlebet') {
+      // a middle bet is only readable later with both lines: the over bet and the under bet, each with its odd,
+      // wager and line on the number (numberLine, used by the calculator)
+      const legs = Array.isArray(calculatorValues) ? calculatorValues : []
+      const ok = legs.length === 2 && legs.every((l: any) =>
+        Number.isFinite(Number(l?.odd)) && Number.isFinite(Number(l?.wager)) && Number.isFinite(Number(l?.numberLine)))
+      if (!ok) return res.json({status:false, message: "A middle bet needs both bets with their odd, wager and line"});
+    }
   
     const authId = req.auth?._id
     // The currency is the user's setting right now: saving stays one click, and the bet keeps it if they change it later
@@ -307,6 +315,13 @@ export const getBetHistory = async (req: AuthRequest, res: Response) => {
       userBet = {...userBet,matchInfo:{...userBet.matchInfo,...userBet.matchInfo.history}}
       delete userBet.matchInfo.history
       // Only the name of this bet's market (the whole list of names is large). Works for a sport that is off too.
+      if (userBet.betType === 'middlebet') {
+        // a middle has two market codes (one for each line): a name for each bet, in bet order
+        const books: any[] = Array.isArray(userBet.matchInfo?.bookmakers) ? userBet.matchInfo.bookmakers : []
+        const marketNames = await Promise.all(books.map((b: any) => marketNameFor(userBet.matchInfo.sport, b?.marketCode)))
+        res.status(200).json({"status":true,data:userBet, marketName: marketNames.join(' / '), marketNames});
+        return
+      }
       const marketName = await marketNameFor(userBet.matchInfo.sport, userBet.matchInfo.marketCode)
       res.status(200).json({"status":true,data:userBet, marketName});
     }

@@ -4,6 +4,17 @@ import mongoose from 'mongoose';
 import momentTZ from 'moment-timezone';
 
 
+/** Stages that replace `field` (the arbitrage looked up) with the middle when the bet is a middle bet. */
+const middleLookup = (field: string) => [
+  { $lookup: { from: 'middles', localField: 'betId', foreignField: '_id', as: '_middle' } },
+  {
+    $addFields: {
+      [field]: { $cond: [{ $eq: ['$betType', 'middlebet'] }, '$_middle', `$${field}`] },
+    },
+  },
+  { $project: { _middle: 0 } },
+];
+
 export type ProfitTotals = { bets: number; staked: number; profit: number; percentage: number };
 
 export default class UserBetService {
@@ -56,6 +67,8 @@ export default class UserBetService {
           as: "arbitrage"
         }
       },
+      // a middle bet (betType "middlebet") points into middles
+      ...middleLookup("arbitrage"),
       {
         $unwind: {
           path: "$arbitrage",
@@ -189,6 +202,8 @@ export default class UserBetService {
           as: 'matchInfo',
         },
       },
+      // a middle bet (betType "middlebet") points into middles
+      ...middleLookup('matchInfo'),
       {
         $unwind: {
           path: '$matchInfo',
@@ -199,9 +214,13 @@ export default class UserBetService {
           $addFields: {
               'matchInfo.history': {
                   $cond: {
+                      if: { $eq: ['$betType', 'middlebet'] },
+                      then: '$$REMOVE',
+                      else: { $cond: {
                       if: { $gt: ['$historyLength', 0] },
                       then: { $arrayElemAt: ['$matchInfo.history', '$historyLength'] },
                       else: { $arrayElemAt: ['$matchInfo.history', 0] },
+                      } },
                   },
               },
           },
@@ -226,6 +245,17 @@ export default class UserBetService {
                   sport: 1,
                   startAt: 1,
                   history: 1,
+                  // middles
+                  middleId: 1,
+                  middleType: 1,
+                  variable: 1,
+                  overLine: 1,
+                  underLine: 1,
+                  values: 1,
+                  profitMissPercent: 1,
+                  profitMiddlePercent: 1,
+                  middleProbabilityPercent: 1,
+                  expectedValuePercent: 1,
               },
           },
       },

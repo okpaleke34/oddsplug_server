@@ -52,6 +52,8 @@ const config = {
     // The SNS topic that carries SES bounce and complaint reports to POST /v1/email/ses-events.
     // Only messages from this topic are accepted. Not a secret.
     sesEventsTopicArn: process.env.SES_EVENTS_TOPIC_ARN || "arn:aws:sns:eu-north-1:018429907169:ses-events",
+    // The broadcast whose subject and body are the welcome email (edited on the admin email page)
+    welcomeBroadcastId: process.env.WELCOME_BROADCAST_ID || "699da19a17c3c39481ce7935",
     mongoWebURL: process.env.MONGO_URI || "",
     mongoEngineURL: process.env.MONGO_ENGINE_URI || "",
     // Paystack, server only (never NEXT_PUBLIC_). Without it payments/start refuses before anyone pays.

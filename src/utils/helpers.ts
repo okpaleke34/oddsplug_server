@@ -1088,7 +1088,7 @@ export const filterArbitragesByUserSettings = (data: any, filter: any) => {
 
 
 export const fillMissingStats = (currentStats: any) => {
-  const providersList = ["AWS SES", "BREVO", "WEB MAIL"];
+  const providersList = ["AMAZON SES", "NAMECHEAP"];
   const typesList = ["Transactional", "Broadcast", "Others"];
 
   // Default object structure for new entries
@@ -1117,9 +1117,16 @@ export const fillMissingStats = (currentStats: any) => {
     return existing ? existing : { ...defaultValues, name: tName };
   });
 
+  // 3. This month's counts for every status (0 failed, 1 delivered, 2 delivered on retry, 3 bounced, 4 complained)
+  const statuses = [0, 1, 2, 3, 4].map(status => ({
+    status,
+    count: (currentStats.statuses ?? []).find((s: any) => s.status === status)?.count ?? 0
+  }));
+
   return {
     providers: normalizedProviders,
-    types: normalizedTypes
+    types: normalizedTypes,
+    statuses
   };
 };
 

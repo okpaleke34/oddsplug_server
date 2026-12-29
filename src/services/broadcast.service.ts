@@ -42,7 +42,12 @@ export default class BroadcastService {
       // 3. Project + flags
       {
         $project: {
-          provider: "$provider",
+          // The service that actually sent the email. Rows saved before the switch to SES have none: their
+          // broadcast's provider then says it (they were all sent through Namecheap webmail).
+          provider: {
+            $ifNull: ["$recipients.provider", { $cond: [{ $eq: ["$provider", 2] }, "ses", "webmail"] }]
+          },
+          status: "$recipients.status",
           type: "$type",
           // createdAt: "$createdAt",           // not needed anymore
           // 4 (complained) was delivered, then marked as spam; 3 (bounced) never arrived
@@ -75,9 +80,8 @@ export default class BroadcastService {
                 name: {
                   $switch: {
                     branches: [
-                      { case: { $eq: ["$_id", 1] }, then: "WEB MAIL" },
-                      { case: { $eq: ["$_id", 2] }, then: "AWS SES" },
-                      { case: { $eq: ["$_id", 3] }, then: "BREVO" }
+                      { case: { $eq: ["$_id", "ses"] }, then: "AMAZON SES" },
+                      { case: { $eq: ["$_id", "webmail"] }, then: "NAMECHEAP" }
                     ],
                     default: "Unknown"
                   }
@@ -90,6 +94,15 @@ export default class BroadcastService {
               }
             },
             { $sort: { name: 1 } }
+          ],
+
+          // This month's emails by what happened to them (0 failed, 1 delivered, 2 delivered on a later try,
+          // 3 bounced, 4 complained)
+          statuses: [
+            { $match: { isThisMonth: true } },
+            { $group: { _id: "$status", count: { $sum: 1 } } },
+            { $project: { _id: 0, status: "$_id", count: 1 } },
+            { $sort: { status: 1 } }
           ],
 
           types: [
@@ -129,7 +142,8 @@ export default class BroadcastService {
       {
         $project: {
           providers: "$providers",
-          types:     "$types"
+          types:     "$types",
+          statuses:  "$statuses"
         }
       }
     ];

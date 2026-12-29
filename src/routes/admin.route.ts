@@ -34,6 +34,7 @@ router.get("/subscriptions",admin.getSubscriptions);
 router.get("/broadcast/email-statistics",admin.getEmailStatistics);
 router.get("/email-contacts",admin.getEmailContacts);
 router.post("/broadcast/send-emails",admin.queueEmailBatch); 
+router.get("/broadcast/email-unsubscribes",admin.getEmailUnsubscribes);
 
 router.get("/users-page-info",admin.UsersPageInfo);
 router.get("/administrators",admin.AdministratorsList);

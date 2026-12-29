@@ -27,6 +27,16 @@ import { getSocketIO } from "../utils/socket";
 import BroadcastRecipientService from "../services/broadcast-recipient.service";
 import SubscriptionService from "../services/subscription.service";
 
+// Used only if the welcome broadcast (config.welcomeBroadcastId) is missing, so new users still get a welcome
+const DEFAULT_WELCOME_BODY = `<p>Your Oddsplug account is ready.</p>
+<p>Oddsplug finds arbitrage and value bet opportunities across bookmakers in real time.</p>
+<ul>
+<li>Pick your bookmakers in <a href="https://oddsplug.com/account/bet-settings">Bet settings</a>.</li>
+<li>Turn on alerts so you hear about new opportunities first.</li>
+</ul>
+<p>For updates and tips, join our <a href="https://t.me/OddsplugHQ">Telegram channel</a>.</p>
+<p>Welcome aboard,<br>The Oddsplug team</p>`;
+
 /**
  * Run one step of a registration after the account was created. A step that fails is logged
  * with what it was doing, and never stops the registration or removes the account.
@@ -225,30 +235,29 @@ const createNewUser = async (req: Request, { email, hashedPassword = null, refer
     const alert = `🆕 User 🙇🏽‍♂️\n${username} ${oauth ? 'signed up with Google' : 'registered'} at ${userAgent?.location} with ${userAgent?.model} ${userAgent?.type} and ${userAgent?.browser}`
     await attempt(`send the Telegram alert for ${who}`, () => sendTelegramAlert(alert))
 
-    // 3. Welcome email
+    // 3. Welcome email: the text saved in the welcome broadcast, or a short built-in one if that record is gone
     await attempt(`queue the welcome email of ${who}`, async () => {
       const broadcastService = new BroadcastService()
-      const registerEmailBroadcast = await broadcastService.getBroadcastById("699da19a17c3c39481ce7935")
-      if(registerEmailBroadcast){
-        const {from, subject, body, provider} = registerEmailBroadcast
-        const recipients = [{email:auth.email,name:auth.username,authId:auth.id}]
-
-        const job = {
-          batchId:"new-account-email",
-          from,
-          subject,
-          title:"Welcome to Oddsplug",
-          body,
-          provider,
-          broadcastId:registerEmailBroadcast.id,
-          recipients,
-          total: recipients.length,
-          timestamp: new Date().toISOString(),
-        };
-
-        // Publishing to the rabbitMQ Queue
-        await publishEmailJobs('transactional', [job]);
+      const welcome = await broadcastService.getBroadcastById(config.welcomeBroadcastId).catch(() => null)
+      if(!welcome){
+        logger.error(`Welcome email: broadcast ${config.welcomeBroadcastId} not found, sending the built-in welcome text to ${who}`)
       }
+      const recipients = [{email:auth.email,name:auth.username,authId:auth.id}]
+      const job = {
+        batchId:"new-account-email",
+        from: welcome?.from ?? "no-reply@mail.oddsplug.com",
+        subject: welcome?.subject ?? "Welcome to Oddsplug",
+        title:"Welcome to Oddsplug",
+        body: welcome?.body ?? DEFAULT_WELCOME_BODY,
+        provider: welcome?.provider ?? 2,
+        broadcastId: welcome?.id,
+        recipients,
+        total: recipients.length,
+        timestamp: new Date().toISOString(),
+      };
+
+      // Publishing to the rabbitMQ Queue
+      await publishEmailJobs('transactional', [job]);
     })
 
 
@@ -978,13 +987,16 @@ export const subscribe2Notification = async (req: AuthRequest, res: Response)=>{
 
 /** Save the delivery of an account email. Runs on only one API instance per message. */
 export async function storeVerificationEmail(msg: any) {
-  const { email, authId, status, broadcastId, batchId, messageId } = msg;
+  const { email, authId, status, broadcastId, batchId, messageId, provider } = msg;
   const createValues: any = { broadcastId, contact: email, status } ;
   if(authId){
     createValues.authId = authId
   }
   if(messageId){
     createValues.messageId = String(messageId) // the provider's id (SES), used to match bounce and complaint reports
+  }
+  if(provider === 'ses' || provider === 'webmail'){
+    createValues.provider = provider // which service actually sent it
   }
   // An error here must be logged, never left unhandled
   try {

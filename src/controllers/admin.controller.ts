@@ -729,10 +729,42 @@ export const getEmailStatistics = async(req: Request, res: Response)=>{
 
 
 
+// One page of the addresses that get no broadcast emails (unsubscribed, bounced or complained), plus the counts
+export const getEmailUnsubscribes = async(req: Request, res: Response)=>{
+  try{
+    const { source, page, limit, search, sortKey, sortDir } = req.query
+    const service = new EmailUnsubscribeService()
+    const [list, counts] = await Promise.all([
+      service.page({
+        source: String(source ?? ''),
+        page: Number(page),
+        limit: Number(limit),
+        search: String(search ?? ''),
+        sortKey: String(sortKey ?? ''),
+        sortDir: String(sortDir ?? ''),
+      }),
+      service.countsBySource(),
+    ])
+    res.json({status:true, data:{...list, counts}})
+  }
+  catch(err){
+    logger.error(`Error in fetching the unsubscribed emails: ${err}`)
+    res.status(500).send({status:false,message:`Error in fetching the unsubscribed emails: ${err}`})
+  }
+}
+
+// The addresses Amazon SES sends from (see the mail worker's SES_FROM_* settings)
+const TRANSACTIONAL_FROM = 'no-reply@mail.oddsplug.com'
+const BROADCAST_FROM = 'updates@news.oddsplug.com'
+
 export const queueEmailBatch = async (req: Request, res: Response) => {
   try {
-    const { subject, body, medium, from, provider, type, recipients, title } = req.body;
-    console.log("Queueing email batch:", { subject, body, medium, from, provider, type, recipients, title });
+    const { subject, body, medium, type, recipients, title } = req.body;
+    // The mail worker picks the sender: Amazon SES from these addresses, Namecheap only as a fallback for
+    // transactional emails. Saved on the broadcast so the history shows where it came from.
+    const from = Number(type) === 2 ? BROADCAST_FROM : TRANSACTIONAL_FROM
+    const provider = 2 // AWS SES
+    logger.info(`Queueing email batch "${subject}" (type ${type}) for ${recipients?.length ?? 0} recipient(s)`);
     if (!recipients?.length) {
       return res.status(400).json({status:false,message:'No recipients provided' });
     }
@@ -742,13 +774,7 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
     if(body == ""){
       return res.status(400).json({status:false,message:'No body provided' });
     }
-    if(from == ""){
-      return res.status(400).json({status:false,message:'No from provided' });
-    }
-    if(provider == 0){
-      return res.status(400).json({status:false,message:'No provider provided' });
-    }
-    if(type == 0){
+    if(![1, 2].includes(Number(type))){
       return res.status(400).json({status:false,message:'No type provided' });
     }
 
@@ -811,13 +837,16 @@ export const queueEmailBatch = async (req: Request, res: Response) => {
 
 /** Save one delivery. Runs on only one API instance per message, so each email gets one row. */
 export async function storeEmailProgress(msg: any) {
-  const { email, authId, status, broadcastId, messageId } = msg;
+  const { email, authId, status, broadcastId, messageId, provider } = msg;
   const createValues: any = { broadcastId, contact: email, status } ;
   if(authId){
     createValues.authId = authId
   }
   if(messageId){
     createValues.messageId = String(messageId) // the provider's id (SES), used to match bounce and complaint reports
+  }
+  if(provider === 'ses' || provider === 'webmail'){
+    createValues.provider = provider // which service actually sent it
   }
   await new BroadcastRecipientService().createBroadcastRecipient(createValues)
 }

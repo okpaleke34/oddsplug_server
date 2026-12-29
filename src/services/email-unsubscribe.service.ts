@@ -34,6 +34,8 @@ export const unsubscribeLinks = (email: string, broadcastId?: string) => {
   };
 };
 
+export const UNSUBSCRIBE_SOURCES = ['link', 'one-click', 'bounce', 'complaint'] as const;
+
 export default class EmailUnsubscribeService {
 
   /** The addresses (lowercase) among `emails` that unsubscribed */
@@ -48,6 +50,46 @@ export default class EmailUnsubscribeService {
       values.broadcastId = new mongoose.Types.ObjectId(broadcastId);
     }
     await db.emailUnsubscribe.upsertByEmail(normalizeEmail(email), values);
+  }
+
+  /** One page of the list for the admin page, searched and sorted in the database. */
+  public async page(params: { source?: string; page?: number; limit?: number; search?: string; sortKey?: string; sortDir?: string }): Promise<{ rows: any[]; total: number }> {
+    const limit = Math.min(Math.max(Math.floor(Number(params.limit)) || 10, 1), 100);
+    const page = Math.max(Math.floor(Number(params.page)) || 1, 1);
+    const sortFields: Record<string, string> = { email: 'email', source: 'source', date: 'updatedAt' };
+    const sortField = sortFields[String(params.sortKey)] ?? 'updatedAt';
+    const direction = params.sortDir === 'asc' ? 1 : -1;
+    const search = String(params.search ?? '').trim().slice(0, 100);
+
+    const match: any = {};
+    if (UNSUBSCRIBE_SOURCES.includes(params.source as any)) match.source = params.source;
+    if (search) match.email = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+
+    const [result] = await db.emailUnsubscribe.findByAggregate([
+      { $match: match },
+      { $sort: { [sortField]: direction, _id: direction } },
+      {
+        $facet: {
+          rows: [
+            { $skip: (page - 1) * limit },
+            { $limit: limit },
+            // the subject of the broadcast whose link was used, when known
+            { $lookup: { from: 'broadcasts', localField: 'broadcastId', foreignField: '_id', as: 'b', pipeline: [{ $project: { subject: 1 } }] } },
+            { $project: { _id: 1, email: 1, source: 1, createdAt: 1, updatedAt: 1, broadcast: { $ifNull: [{ $first: '$b.subject' }, ''] } } },
+          ],
+          total: [{ $count: 'n' }],
+        },
+      },
+    ]);
+    return { rows: result?.rows ?? [], total: result?.total?.[0]?.n ?? 0 };
+  }
+
+  /** How many addresses each reason holds: { link, 'one-click', bounce, complaint }. */
+  public async countsBySource(): Promise<Record<string, number>> {
+    const rows = await db.emailUnsubscribe.findByAggregate([{ $group: { _id: '$source', n: { $sum: 1 } } }]);
+    const counts: Record<string, number> = Object.fromEntries(UNSUBSCRIBE_SOURCES.map((s) => [s, 0]));
+    for (const r of rows) if (r._id in counts) counts[r._id] = r.n;
+    return counts;
   }
 
   public async resubscribe(email: string): Promise<void> {

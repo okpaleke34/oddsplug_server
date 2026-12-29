@@ -17,4 +17,8 @@ export class EmailUnsubscribeRepository implements IEmailUnsubscribeRepository {
     const result = await EmailUnsubscribe.deleteMany({ email }).exec();
     return result.deletedCount ?? 0;
   }
+
+  public async findByAggregate(aggregate: any[]): Promise<any[]> {
+    return EmailUnsubscribe.aggregate(aggregate).exec();
+  }
 }

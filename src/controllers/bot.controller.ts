@@ -10,6 +10,8 @@ import { IArbitrage } from '../infrastructure/mongodb/models/arbitrage.model';
 import AuthService from '../services/authentication.service';
 import config from '../utils/config';
 import TelegramBot from "node-telegram-bot-api";
+import { playerText, offeredOdds } from "../utils/player";
+const tgEscape = (text: unknown) => String(text ?? "").replace(/([_*`\[])/g, "\\$1"); // Telegram Markdown
 import { AlertRule, AlertArbitrage, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
 import { sendPersonalTelegramAlerts } from '../services/telegram-alerts.service';
 import { accessFor, arbitrageAllowed, applyAlternatives } from '../services/access.service';
@@ -150,7 +152,7 @@ const pushArbitrage = async (arb: any, emitStatus = 'new') => {
     sendPersonalTelegramAlerts(arb, emitStatus)
     const textFor = (a: any, timezone: string = DEFAULT_TIMEZONE) => ({
         title: `${a.arbPercentage}% • ${a.sport} arbitrage${startText(a, timezone)}`,
-        body: `${a.bookmakers[0]?.teams ?? ""} · ${a?.market?.name ?? a.marketCode} · ${a.bookmakers.map((b: any) => b.bookmaker).join(" + ")}`,
+        body: `${a.bookmakers[0]?.teams ?? ""} · ${a?.market?.name ?? a.marketCode}${playerText(a) ? ` · ${playerText(a)}` : ""} · ${a.bookmakers.map((b: any) => b.bookmaker).join(" + ")}`,
     })
     const { title, body } = textFor(arb)
     return await sendNotificationService(title, body, {
@@ -308,9 +310,9 @@ export const postArbitrage = async (req: Request, res: Response)=>{
                 if(postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent){
 
                     const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️";
-                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
+                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n${playerText(postReadyArbitrage) ? `*Player*: ${tgEscape(playerText(postReadyArbitrage))}\n` : ""}*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) =>{
                         // Convert bookmaker.odds object to "key value | key value" format
-                        const oddsString = Object.entries(bookmaker.odds)
+                        const oddsString = offeredOdds(bookmaker.odds)
                         .map(([key, value]) => `*${key}* (${value})`).join(' | ');
                         return `• *${bookmaker.bookmaker}*: ${oddsString}`;
                     }).join('\n')}`;
@@ -482,8 +484,8 @@ export const postArbitrages = async (req: Request, res: Response) => {
                 if (postReadyArbitrage.arbPercentage >= 2.0 && (emitStatus === "new" || expiredUpdate) && !is1xBetPresent) {
 
                     const TG_TITLE = emitStatus === "new" ? "🆕 New Arbitrage Opportunity 🆕" : "♻️ Updated Arbitrage Opportunity ♻️"
-                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {
-                        const oddsString = Object.entries(bookmaker.odds)
+                    const telegramMessage = `*${TG_TITLE}*\n*Profit*: ${postReadyArbitrage.arbPercentage}%\n*Market*: ${postReadyArbitrage?.market?.name}\n${playerText(postReadyArbitrage) ? `*Player*: ${tgEscape(playerText(postReadyArbitrage))}\n` : ""}*Sport*: ${sportsIcons[postReadyArbitrage.sport] ?? ""} ${postReadyArbitrage.sport}\n*Bookmakers*:\n${postReadyArbitrage.bookmakers.map((bookmaker) => {
+                        const oddsString = offeredOdds(bookmaker.odds)
                             .map(([key, value]) => `*${key}* (${value})`).join(" | ")
                         return `• *${bookmaker.bookmaker}*: ${oddsString}`
                     }).join("\n")}`

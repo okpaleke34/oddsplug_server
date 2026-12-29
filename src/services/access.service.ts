@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import SubscriptionModel from '../infrastructure/mongodb/models/subscription.model';
 import { getCatalog, findBookmaker, DEFAULT_REGION, LEGACY_BOOKMAKER_NAMES, Bookmaker } from './catalog.service';
+import { playerKey } from '../utils/player';
 
 export const MAX_BORROWED = 3;
 export const BORROW_LOCK_DAYS = 7;
@@ -157,7 +158,8 @@ export function applyAlternatives(arbs: any[], aliases: Record<string, string>) 
       for (const b of books) if (b.alternativeOf) delete bookingCodes[b.market]; // that site's code does not work here
     }
     const next = { ...arb, bookmakers: books, bookingCodes };
-    const key = `${arb.matchId}|${arb.marketCode}|${books.map((b: any) => `${b.bookmaker}:${b.market}`).sort().join(',')}`;
+    // a player arbitrage also needs its player and line: p_assists of two players is two opportunities
+    const key = `${arb.matchId}|${arb.marketCode}|${playerKey(arb)}|${books.map((b: any) => `${b.bookmaker}:${b.market}`).sort().join(',')}`;
     const at = index.get(key);
     if (at === undefined) { index.set(key, out.length); out.push({ arb: next, swapped }); }
     else if (swapped < out[at].swapped) out[at] = { arb: next, swapped };

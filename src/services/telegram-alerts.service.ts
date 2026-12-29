@@ -3,6 +3,7 @@ import AuthenticationModel from '../infrastructure/mongodb/models/authentication
 import config from '../utils/config';
 import logger from '../utils/logger';
 import { sportsIcons } from '../utils/helpers';
+import { arbPlayer, playerText, offeredOdds } from '../utils/player';
 import { accessFor, arbitrageAllowed, applyAlternatives, fromPlanRows } from './access.service';
 import { findBookmaker } from './catalog.service';
 import { AlertRule, ruleMatches, takeHourlySlot } from '../utils/alert-rules';
@@ -52,13 +53,16 @@ function wants(settings: any, authId: string, arb: any) {
 const siteLink = (arb: any) => `https://oddsplug.com/?sport=${encodeURIComponent(arb.sport)}&type=${String(arb.gameType).toLowerCase()}&arb=${encodeURIComponent(arb.arbId)}&utm_source=telegram&utm_medium=personal`;
 
 /** Subscribers: the full alert, with a button per bookmaker showing its odds and opening its site. */
-function richMessage(arb: any, emitStatus: string) {
+export function richMessage(arb: any, emitStatus: string) {
   const head = emitStatus === 'new' ? '🆕 New arbitrage' : '♻️ Arbitrage is back';
+  const player = arbPlayer(arb.bookmakers);
   const lines = arb.bookmakers.map((b: any) => {
-    const odds = Object.entries(b.odds ?? {}).map(([k, v]) => `${escape(k)} ${v}`).join(' · ');
-    return `• *${escape(b.bookmaker)}*: ${escape(b.market)} @ *${b.odd}*${odds ? ` (${odds})` : ''}${b.alternativeOf ? ` _(odds read at ${escape(b.alternativeOf)}, check before you bet)_` : ''}`;
+    const odds = offeredOdds(b.odds).map(([k, v]) => `${escape(k)} ${v}`).join(' · ');
+    // a player arbitrage: this bookmaker's own spelling of the player, so it can be found there
+    const spelling = player && b.player?.name && b.player.name !== player.name ? ` _(${escape(b.player.name)})_` : '';
+    return `• *${escape(b.bookmaker)}*: ${escape(b.market)} @ *${b.odd}*${odds ? ` (${odds})` : ''}${spelling}${b.alternativeOf ? ` _(odds read at ${escape(b.alternativeOf)}, check before you bet)_` : ''}`;
   });
-  const text = `*${head}: ${arb.arbPercentage}%*\n${sportsIcons[arb.sport] ?? ''} ${escape(arb.sport)} · ${escape(arb.tournament ?? '')}\n*${escape(arb.bookmakers[0]?.teams ?? '')}*\n*Market*: ${escape(arb?.market?.name ?? arb.marketCode)}\n*Starts*: ${escape(arb.startAt)}\n\n${lines.join('\n')}`;
+  const text = `*${head}: ${arb.arbPercentage}%*\n${sportsIcons[arb.sport] ?? ''} ${escape(arb.sport)} · ${escape(arb.tournament ?? '')}\n*${escape(arb.bookmakers[0]?.teams ?? '')}*\n*Market*: ${escape(arb?.market?.name ?? arb.marketCode)}\n${player ? `*Player*: ${escape(playerText(arb))}\n` : ''}*Starts*: ${escape(arb.startAt)}\n\n${lines.join('\n')}`;
   const buttons = arb.bookmakers.map((b: any) => {
     const listed = findBookmaker(b.bookmaker);
     const url = b.link || listed?.link;
@@ -69,13 +73,13 @@ function richMessage(arb: any, emitStatus: string) {
 }
 
 /** Without a running plan: the alert the public group gets today. */
-function basicMessage(arb: any, emitStatus: string) {
+export function basicMessage(arb: any, emitStatus: string) {
   const head = emitStatus === 'new' ? '🆕 New Arbitrage Opportunity 🆕' : '♻️ Updated Arbitrage Opportunity ♻️';
   const books = arb.bookmakers.map((b: any) => {
-    const odds = Object.entries(b.odds ?? {}).map(([k, v]) => `*${escape(k)}* (${v})`).join(' | ');
+    const odds = offeredOdds(b.odds).map(([k, v]) => `*${escape(k)}* (${v})`).join(' | ');
     return `• *${escape(b.bookmaker)}*: ${odds}`;
   }).join('\n');
-  const text = `*${head}*\n*Profit*: ${arb.arbPercentage}%\n*Market*: ${escape(arb?.market?.name ?? arb.marketCode)}\n*Sport*: ${sportsIcons[arb.sport] ?? ''} ${escape(arb.sport)}\n*Bookmakers*:\n${books}`;
+  const text = `*${head}*\n*Profit*: ${arb.arbPercentage}%\n*Market*: ${escape(arb?.market?.name ?? arb.marketCode)}\n${playerText(arb) ? `*Player*: ${escape(playerText(arb))}\n` : ''}*Sport*: ${sportsIcons[arb.sport] ?? ''} ${escape(arb.sport)}\n*Bookmakers*:\n${books}`;
   return { text, buttons: [[{ text: 'View at Oddsplug Website 🌐', url: 'https://oddsplug.com/?utm_source=telegram&utm_medium=personal&utm_campaign=arbitrage_alert' }]] };
 }
 
